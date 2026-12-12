@@ -1,0 +1,74 @@
+import argparse
+from datetime import datetime, timezone
+from pathlib import Path
+from time import perf_counter
+
+from agent import config
+from agent.db import Database, read_requests
+from agent.evidence import EvidenceStore
+from agent.orchestrator import build_plan
+from agent.serialize import output_row, write_csv
+from agent.trace import write_case_trace
+
+
+def safe_id(text: str) -> str:
+    if not text or not all(ch.isascii() and (ch.isalnum() or ch in "-_") for ch in text):
+        raise argparse.ArgumentTypeError(f"Invalid identifier {text!r}")
+    return text
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build campaign allocation plans.")
+    parser.add_argument("--input", type=Path, default=config.DEFAULT_INPUT)
+    parser.add_argument("--output", type=Path, default=config.DEFAULT_OUTPUT)
+    parser.add_argument("--cases", nargs="+", metavar="CASE_ID",
+                        help="Space- or comma-separated case IDs")
+    parser.add_argument("--no-llm", action="store_true",
+                        help="Use deterministic tools (the default in M0/M1)")
+    parser.add_argument("--run-id", type=safe_id,
+                        default=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
+    args = parser.parse_args(argv)
+    if args.output.resolve().is_relative_to(config.DATASET.resolve()):
+        parser.error("Output must be outside the supplied dataset")
+    if args.output.resolve() == args.input.resolve():
+        parser.error("Output cannot overwrite the request input")
+    started = perf_counter()
+    requests = read_requests(args.input)
+    ids = {request.case_id for request in requests}
+    if len(ids) != len(requests):
+        parser.error("Input contains duplicate case IDs")
+    if args.cases:
+        selected = {case for group in args.cases for case in group.split(",")}
+        if unknown := selected - ids:
+            parser.error(f"Unknown case IDs: {', '.join(sorted(unknown))}")
+        requests = [request for request in requests if request.case_id in selected]
+
+    store = EvidenceStore(Database(config.DATASET))
+    rows = []
+    failed = []
+    initial_failures = 0
+    a1_cases = 0
+    ties = 0
+    for request in requests:
+        safe_id(request.case_id)
+        plan, trace = build_plan(request, store)
+        a1_cases += "A1" in trace["assumptions"]
+        ties += trace["a2_same_date_tie_count"]
+        initial_failures += not trace["initial_verifier"].ok
+        if not trace["verifier"].ok:
+            failed.append(request.case_id)
+        else:
+            rows.append(output_row(request, plan))
+            trace["tool_calls"].append("output_row")
+        write_case_trace(config.TRACE_DIR / args.run_id, request.case_id, trace)
+    if failed:
+        parser.exit(1, f"Verification failed after fallback for {', '.join(failed)}. See case traces.\n")
+    write_csv(args.output, rows)
+    print(f"Wrote {len(rows)} cases to {args.output} in {perf_counter() - started:.3f}s")
+    print(f"Initial verifier passes: {len(rows) - initial_failures}/{len(rows)}. "
+          f"A1 cases: {a1_cases}. A2 visible same-date ties: {ties}.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
