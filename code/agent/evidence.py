@@ -20,6 +20,7 @@ def group_rows(rows: list[Row], *keys: str) -> dict:
 
 class EvidenceStore:
     def __init__(self, db: Database):
+        self.directory = db.directory
         self.scopes = group_rows(db.rows("case_scopes"), "case_id")
         self.deliveries = group_rows(db.rows("delivery_report"), "scope_id")
         self.ads = {row["ad_id"]: row for row in db.rows("ads")}

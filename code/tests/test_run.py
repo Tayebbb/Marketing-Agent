@@ -157,6 +157,7 @@ def test_500_case_run_csv_traces_and_properties(tmp_path, monkeypatch, evidence_
         trace_path = trace_root / "full" / f"{request.case_id}.json"
         trace = json.loads(trace_path.read_text(encoding="utf-8"))
         assert trace["initial_verifier"]["ok"] and trace["verifier"]["ok"]
+        assert trace["independent_verifier"]["ok"] and not trace["independent_verifier"]["warnings"]
         assert trace["usage"]["model_calls"] == 0
         null_cases += "A1" in trace["assumptions"]
         tie_count += trace["a2_same_date_tie_count"]

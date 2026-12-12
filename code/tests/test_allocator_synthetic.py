@@ -8,7 +8,7 @@ import pytest
 from agent.allocator import allocate
 from agent.limits import pair_cap, scope_room
 from agent.metrics import compute_metrics
-from agent.models import Allocation, CandidateEvidence, CandidateMetrics, EffectiveLimit, Request, Scope
+from agent.models import Allocation, BookingRules, CandidateEvidence, CandidateMetrics, EffectiveLimit, Request, Scope
 
 
 def request(budget, objective="max_confirmed_outcomes"):
@@ -87,26 +87,35 @@ def test_7_zero_operations_capacity_overrides_dollar_cap():
     assert allocate(request(5000), [candidate("A", cap)], {"S": 5000}) == []
 
 
-def brute_force(pairs, rooms, budget):
+def brute_force(pairs, rooms, budget, *, slots=None, fixed=None):
     """Enumerate all whole-dollar allocations and compare using a common score denominator."""
     eligible = [pair for pair in pairs if pair.fundable]
     scale = lcm(*(pair.score.denominator for pair in eligible))
-    options = [(pair.scope_id, pair.cap_cents // 100, int(pair.score * scale)) for pair in eligible]
+    fixed = fixed or {}
+    options = [
+        (pair.scope_id, pair.cap_cents // 100, int(pair.score * scale),
+         fixed.get((pair.scope_id, pair.ad_id)))
+        for pair in eligible
+    ]
     remaining = {scope: room // 100 for scope, room in rooms.items()}
 
-    def visit(index, budget_left):
-        if index == len(options):
+    def visit(index, budget_left, slots_left):
+        if index == len(options) or slots_left == 0:
             return 0
-        scope, cap, score = options[index]
+        scope, cap, score, block = options[index]
         room_before = remaining[scope]
         best = 0
-        for dollars in range(min(cap, room_before, budget_left) + 1):
+        ceiling = min(cap, room_before, budget_left)
+        choices = range(ceiling + 1) if block is None else (0, block) if block <= ceiling else (0,)
+        for dollars in choices:
             remaining[scope] = room_before - dollars
-            best = max(best, score * dollars + visit(index + 1, budget_left - dollars))
+            best = max(best, score * dollars + visit(
+                index + 1, budget_left - dollars, slots_left - (dollars > 0),
+            ))
         remaining[scope] = room_before
         return best
 
-    return Fraction(visit(0, budget // 100) * 100, scale)
+    return Fraction(visit(0, budget // 100, len(options) if slots is None else slots) * 100, scale)
 
 
 def test_8_matches_brute_force_on_300_instances_for_both_linear_objectives():
@@ -131,20 +140,32 @@ def test_8_matches_brute_force_on_300_instances_for_both_linear_objectives():
             req = request(budget, objective)
             pairs = [compute_metrics(req, row, cap) for row, cap in inputs]
             score_by_pair = {(pair.scope_id, pair.ad_id): pair.score for pair in pairs}
-            result = allocate(req, pairs, rooms)
+            result = allocate(req, pairs, rooms, rules=BookingRules(max_allocations=len(pairs)))
             observed = sum(item.cents * score_by_pair[item.scope_id, item.ad_id] for item in result)
             assert observed == brute_force(pairs, rooms, budget), (instance, objective)
             assert sum(item.cents for item in result) <= budget
             assert all(item.cents % 100 == 0 for item in result)
+            slots = instance % len(inputs) + 1
+            block = pairs[instance % len(pairs)]
+            block_key = block.scope_id, block.ad_id
+            fixed_dollars = max(1, block.cap_cents // 100 - instance % 7)
+            held = min(budget, (instance % 13) * 100)
+            exact = allocate(req, pairs, rooms, rules=BookingRules(
+                max_allocations=slots, fixed_prices={block_key: fixed_dollars * 100}, reserve_cents=held,
+            ))
+            actual_value = sum(item.cents * score_by_pair[item.scope_id, item.ad_id] for item in exact)
+            assert actual_value == brute_force(
+                pairs, rooms, budget - held, slots=slots, fixed={block_key: fixed_dollars},
+            ), (instance, objective, "constrained")
 
 
-@pytest.mark.xfail(strict=True, reason="M2 exact mode")
 def test_9_indivisible_optimum():
     pairs = [candidate("A", 10000, Fraction(2, 100)), candidate("B", 6000, Fraction(3, 100))]
-    assert allocate(request(10000), pairs, {"S": 10000}) == [Allocation("S", "A", 10000)]
+    rules = BookingRules(fixed_prices={("S", "A"): 10000})
+    assert allocate(request(10000), pairs, {"S": 10000}, rules=rules) == [Allocation("S", "A", 10000)]
 
 
-@pytest.mark.xfail(strict=True, reason="M2 exact mode")
 def test_9_at_most_one_allocation():
     pairs = [candidate("A", 8000, 2), candidate("B", 6000)]
-    assert allocate(request(10000), pairs, {"S": 10000}) == [Allocation("S", "A", 8000)]
+    assert allocate(request(10000), pairs, {"S": 10000},
+                    rules=BookingRules(max_allocations=1)) == [Allocation("S", "A", 8000)]

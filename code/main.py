@@ -1,9 +1,11 @@
 import argparse
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
 
 from agent import config
+from agent.coverage import build_coverage
 from agent.db import Database, read_requests
 from agent.evidence import EvidenceStore
 from agent.orchestrator import build_plan
@@ -27,6 +29,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Use deterministic tools (the default in M0/M1)")
     parser.add_argument("--run-id", type=safe_id,
                         default=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
+    parser.add_argument("--constraint-coverage", action="store_true",
+                        help="Audit question and limit-note templates and write a JSON report")
     args = parser.parse_args(argv)
     if args.output.resolve().is_relative_to(config.DATASET.resolve()):
         parser.error("Output must be outside the supplied dataset")
@@ -43,10 +47,25 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"Unknown case IDs: {', '.join(sorted(unknown))}")
         requests = [request for request in requests if request.case_id in selected]
 
-    store = EvidenceStore(Database(config.DATASET))
+    database = Database(config.DATASET)
+    if args.constraint_coverage:
+        report = build_coverage(requests, database.rows("ad_limits"))
+        path = args.output if args.output != config.DEFAULT_OUTPUT else (
+            config.TRACE_DIR / args.run_id / "constraint_coverage.json"
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8", newline="\n") as stream:
+            json.dump(report, stream, indent=2, ensure_ascii=False)
+            stream.write("\n")
+        print(f"Coverage: {report['request_count']} requests, {report['limit_note_count']} limit notes, "
+              f"{report['unparsed_rule_like_count']} unparsed rule-like items. Report: {path}")
+        return int(report["unparsed_rule_like_count"] > 0)
+
+    store = EvidenceStore(database)
     rows = []
     failed = []
     initial_failures = 0
+    independent_passes = 0
     a1_cases = 0
     ties = 0
     for request in requests:
@@ -55,7 +74,8 @@ def main(argv: list[str] | None = None) -> int:
         a1_cases += "A1" in trace["assumptions"]
         ties += trace["a2_same_date_tie_count"]
         initial_failures += not trace["initial_verifier"].ok
-        if not trace["verifier"].ok:
+        independent_passes += trace["independent_verifier"].ok
+        if not trace["verifier"].ok or not trace["independent_verifier"].ok:
             failed.append(request.case_id)
         else:
             rows.append(output_row(request, plan))
@@ -66,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
     write_csv(args.output, rows)
     print(f"Wrote {len(rows)} cases to {args.output} in {perf_counter() - started:.3f}s")
     print(f"Initial verifier passes: {len(rows) - initial_failures}/{len(rows)}. "
+          f"Independent verifier passes: {independent_passes}/{len(rows)}. "
           f"A1 cases: {a1_cases}. A2 visible same-date ties: {ties}.")
     return 0
 

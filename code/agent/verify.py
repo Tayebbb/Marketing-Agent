@@ -2,6 +2,7 @@ from collections import Counter
 from datetime import date
 from fractions import Fraction
 
+from . import config
 from .evidence import EvidenceStore, Snapshot
 from .limits import pair_cap, scope_room
 from .models import EffectiveLimit, Plan, Request, VerifyResult
@@ -10,7 +11,7 @@ from .models import EffectiveLimit, Plan, Request, VerifyResult
 def verify_plan(
     request: Request, plan: Plan, snapshot: Snapshot, store: EvidenceStore,
     limits: dict[tuple[str, str], EffectiveLimit], source_dates: dict[str, date | None],
-    policy: str,
+    policy: str, *, milestone: int = config.CURRENT_MILESTONE,
 ) -> VerifyResult:
     errors = []
     valid_allocations = [
@@ -75,8 +76,10 @@ def verify_plan(
             errors.append(f"Cited ID was unavailable at the cutoff: {source_id}")
 
     check_metric_schema(request, plan, errors)
-    if plan.comparisons != [] or plan.creative_recs != []:
-        errors.append("M1 requires empty comparison and creative arrays")
+    if not isinstance(plan.comparisons, list) or not isinstance(plan.creative_recs, list):
+        errors.append("Comparison and creative fields must be arrays")
+    elif milestone <= 2 and (plan.comparisons or plan.creative_recs):
+        errors.append("Comparisons and creative recommendations must be empty through M2")
     if not isinstance(plan.rationale, str) or not plan.rationale.strip():
         errors.append("Rationale must be nonempty text")
     return VerifyResult(not errors, errors, [])

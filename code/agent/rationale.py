@@ -15,6 +15,8 @@ EXCLUSIONS = {
     "secondary_unavailable": "an unavailable secondary metric",
     "secondary_limit_failed": "a missed secondary limit",
     "zero_outcomes": "zero confirmed outcomes",
+    "below_min_outcomes": "too few confirmed outcomes",
+    "separate_audit_failed": "a separate audit that failed or was unavailable",
     "zero_cap": "zero booking capacity",
     "zero_historical_spend": "zero historical spend",
     "nonpositive_net_value": "nonpositive net value",

@@ -2,19 +2,29 @@ from dataclasses import asdict
 from fractions import Fraction
 from operator import ge, le
 
-from .models import CandidateEvidence, CandidateMetrics, Request
+from .models import CandidateEvidence, CandidateMetrics, Constraint, Request
 
 SECONDARY_CHECKS = {"<=": le, ">=": ge}
 
 
-def compute_metrics(request: Request, candidate: CandidateEvidence, cap: int) -> CandidateMetrics:
+def compute_metrics(
+    request: Request, candidate: CandidateEvidence, cap: int, *,
+    value_override: Constraint | None = None, minimum_outcomes: int = 0,
+    secondary_floor: Fraction | None = None,
+) -> CandidateMetrics:
     outcomes = candidate.outcomes
     spend = candidate.spend_cents
     primary_status = candidate.outcome_status
     primary_value = None
     score = None
 
-    if request.objective == "net_value" and request.outcome_value_cents is None:
+    value = request.outcome_value_cents
+    incentive = request.incentive_cents or 0
+    if value_override is not None:
+        value = value_override.params["value_cents"]
+        if not value_override.params["before_incentive"]:
+            incentive = 0
+    if request.objective == "net_value" and value is None:
         primary_status = "unavailable"
     if primary_status == "confirmed":
         if request.objective == "cost_per_outcome":
@@ -25,7 +35,7 @@ def compute_metrics(request: Request, candidate: CandidateEvidence, cap: int) ->
         elif request.objective == "max_confirmed_outcomes":
             primary_value = outcomes
         elif request.objective == "net_value":
-            margin = request.outcome_value_cents - (request.incentive_cents or 0)
+            margin = value - incentive
             primary_value = margin * outcomes - spend
         else:
             raise ValueError(f"Unsupported objective {request.objective!r}")
@@ -40,7 +50,7 @@ def compute_metrics(request: Request, candidate: CandidateEvidence, cap: int) ->
         rate = Fraction(100 * candidate.sec_num, candidate.sec_den)
         meets_limit = SECONDARY_CHECKS[request.secondary_operator](
             rate, Fraction(str(request.secondary_limit_pct)),
-        )
+        ) and (secondary_floor is None or rate >= secondary_floor)
 
     if primary_status != "confirmed":
         reason = f"primary_{primary_status}"
@@ -50,6 +60,8 @@ def compute_metrics(request: Request, candidate: CandidateEvidence, cap: int) ->
         reason = "secondary_limit_failed"
     elif not outcomes:
         reason = "zero_outcomes"
+    elif outcomes < minimum_outcomes:
+        reason = "below_min_outcomes"
     elif cap <= 0:
         reason = "zero_cap"
     elif spend <= 0:

@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
 from fractions import Fraction
@@ -64,6 +64,18 @@ class EffectiveLimit:
 
 
 class ConstraintKind(str, Enum):
+    NOT_CURRENT = "not_current"
+    FUTURE_WINDOW = "future_window"
+    POSITIVE_NET_VALUE = "positive_net_value"
+    SHARED_SPEND_CAP = "shared_spend_cap"
+    ADDITIONAL_SECONDARY_LIMIT = "additional_secondary_limit"
+    SECONDARY_BOUND = "secondary_bound"
+    FIXED_PORTFOLIO = "fixed_portfolio"
+    CAP_ONLY = "cap_only"
+    OPERATIONAL_CAPACITY = "operational_capacity"
+    BACKUP_CAPACITY = "backup_capacity"
+    TEST_SPEC = "test_spec"
+    CREATIVE_RESTRICTION = "creative_restriction"
     MIN_CONFIRMED_OUTCOMES = "min_confirmed_outcomes"
     AT_MOST_N_ALLOCATIONS = "at_most_n_allocations"
     FULL_BUDGET_ALTERNATIVES = "full_budget_alternatives"
@@ -109,6 +121,18 @@ class Allocation:
     scope_id: str
     ad_id: str
     cents: int
+
+
+@dataclass(frozen=True)
+class BookingRules:
+    max_allocations: int | None = None
+    reserve_cents: int = 0
+    fixed_prices: dict[tuple[str, str], int] = field(default_factory=dict)
+    blocks_only: bool = False
+    round_projection: bool = False
+    min_projected: int = 0
+    shared_ad_ids: frozenset[str] = frozenset()
+    shared_cap_cents: int | None = None
 
 
 @dataclass(frozen=True)

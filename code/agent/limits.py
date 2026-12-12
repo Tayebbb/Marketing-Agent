@@ -1,12 +1,9 @@
-import re
 from datetime import date
 from sqlite3 import Row
 
+from .constraints import NEXT_RELEASE, NOT_CURRENT
 from .db import to_cents
 from .models import EffectiveLimit, Scope
-
-NOT_CURRENT = re.compile(r"not approved for the current booking|next[- ]cycle", re.IGNORECASE)
-
 
 def select_effective_limit(rows: list[Row], as_of: date) -> tuple[EffectiveLimit, list[dict]]:
     cutoff = as_of.isoformat()
@@ -15,7 +12,7 @@ def select_effective_limit(rows: list[Row], as_of: date) -> tuple[EffectiveLimit
     for row in sorted(rows, key=lambda row: row["limit_id"]):
         if row["effective_on"] > cutoff or row["reported_on"] > cutoff:
             decision = "after_cutoff"
-        elif NOT_CURRENT.search(row["reason"]):
+        elif NOT_CURRENT.search(row["reason"]) or NEXT_RELEASE.search(row["reason"]):
             decision = "not_current"
         else:
             decision = "superseded"

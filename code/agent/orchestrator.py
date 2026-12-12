@@ -1,16 +1,20 @@
 from dataclasses import replace
 from datetime import date
+from fractions import Fraction
+from math import floor
 
 from . import config
-from .allocator import allocate
+from .allocator import allocate, allocate_portfolio, booking_value, projected_outcomes
+from .constraints import booking_rules, parse_limit_note, parse_question, value_override
 from .db import to_cents
-from .evidence import EvidenceStore, Snapshot, build_candidates
+from .evidence import EvidenceStore, Snapshot, build_candidates, latest_visible
 from .limits import pair_cap, scope_room, select_effective_limit
 from .metrics import compute_metrics
-from .models import Plan, Request
+from .models import ConstraintKind, Plan, Request
 from .rationale import build_rationale
 from .serialize import usd
 from .verify import verify_plan
+from .verify_independent import verify_independent
 
 
 def build_plan(
@@ -27,6 +31,7 @@ def build_plan(
         if scope.eligible and scope.max_spend_cents is None
     )
     limits, limit_decisions, metrics = {}, [], []
+    directives = parse_question(request)
     for candidate in snapshot.candidates:
         key = candidate.scope_id, candidate.ad_id
         limit, decisions = select_effective_limit(store.limits.get(key, []), request.as_of)
@@ -34,12 +39,81 @@ def build_plan(
         limit_decisions.append({
             "scope_id": key[0], "ad_id": key[1], "effective": limit, "rows": decisions,
         })
-        cap = pair_cap(snapshot.scopes[key[0]], limit, request.budget_cents, policy)
-        metrics.append(compute_metrics(request, candidate, cap))
+        selected = next((row for row in decisions if row["decision"] == "selected"), None)
+        if selected is not None:
+            directives.extend(parse_limit_note(selected))
 
+    minimum_outcomes = max(
+        (item.params["count"] for item in directives
+         if item.kind == ConstraintKind.MIN_CONFIRMED_OUTCOMES), default=0,
+    )
+    secondary_floor = max(
+        (Fraction(item.params["limit_pct"]) for item in directives
+         if item.kind == ConstraintKind.SECONDARY_FLOOR), default=None,
+    )
+    audits = [item for item in directives if item.kind == ConstraintKind.ADDITIONAL_SECONDARY_LIMIT]
+    extra_reports = {}
+    for candidate in snapshot.candidates:
+        key = candidate.scope_id, candidate.ad_id
+        limit = limits[key]
+        cap = pair_cap(snapshot.scopes[key[0]], limit, request.budget_cents, policy)
+        metric = compute_metrics(
+            request, candidate, cap, value_override=value_override(key, directives, request.as_of),
+            minimum_outcomes=minimum_outcomes, secondary_floor=secondary_floor,
+        )
+        for audit in audits:
+            name = audit.params["metric"]
+            picks = [
+                latest_visible(store.secondary.get((delivery, name), []), request.as_of,
+                               "secondary", snapshot.ties)
+                for delivery in candidate.delivery_ids
+            ]
+            for report in picks:
+                if report is not None:
+                    extra_reports[report.report_id] = (name, report)
+            if any(report is None or report.status != "confirmed" for report in picks) or sum(
+                report.value[0] for report in picks
+            ) > audit.params["max_count"]:
+                if metric.fundable:
+                    metric = replace(metric, fundable=False, exclusion_reason="separate_audit_failed")
+        metrics.append(metric)
+
+    rules = booking_rules(request, set(limits), directives)
     allocator_decisions = []
-    allocations = allocate(request, metrics, rooms, decisions=allocator_decisions)
+    portfolio = next((item for item in directives if item.kind == ConstraintKind.FIXED_PORTFOLIO), None)
+    if portfolio:
+        allocations = allocate_portfolio(request, metrics, snapshot.scopes, rooms,
+                                         portfolio.params, allocator_decisions)
+    else:
+        allocations = allocate(request, metrics, rooms, decisions=allocator_decisions, rules=rules)
     references, source_dates = cite_evidence(request, snapshot, limit_decisions, null_scopes)
+    for source_id, (name, report) in sorted(extra_reports.items()):
+        if source_id not in source_dates:
+            references.append({
+                "source_id": source_id,
+                "detail": f"Separate {name} audit: {report.value if report.value is not None else report.status}.",
+            })
+            source_dates[source_id] = report.reported_on
+    secondary_bounds = []
+    for item in directives:
+        if item.kind != ConstraintKind.SECONDARY_BOUND:
+            continue
+        bound = item.params
+        denominator = bound["denominator"]
+        unresolved = denominator - bound["adjudicated"]
+        limit_pct = Fraction(str(request.secondary_limit_pct))
+        for metric in metrics:
+            if metric.sec_status != "pending":
+                continue
+            best = Fraction(100 * bound["numerator"], denominator)
+            worst = Fraction(100 * (bound["numerator"] + unresolved), denominator)
+            secondary_bounds.append({
+                "scope_id": metric.scope_id, "ad_id": metric.ad_id,
+                "report_ids": metric.secondary_report_ids,
+                "best_rate_pct": best, "worst_rate_pct": worst, "passes_bound": worst <= limit_pct,
+                "additional_count_allowed": floor(limit_pct * denominator / 100) - bound["numerator"],
+                "status": metric.sec_status,
+            })
     flags = []
     if null_scopes:
         flags.append("uncapped_scope")
@@ -49,10 +123,12 @@ def build_plan(
         allocations, request.budget_cents - sum(item.cents for item in allocations),
         metrics, [], [], references, "", flags,
     )
-    plan = replace(plan, rationale=build_rationale(request, plan, policy, limits))
+    strategy = describe_decision_rules(request, plan, rules, secondary_bounds, portfolio)
+    plan = replace(plan, rationale=" ".join([build_rationale(request, plan, policy, limits), *strategy]))
     verdict = verify_plan(request, plan, snapshot, store, limits, source_dates, policy)
     original_verdict = verdict
-    tools = ["build_candidates", "select_effective_limit", "compute_metrics", "allocate",
+    tools = ["build_candidates", "parse_question", "select_effective_limit", "parse_limit_note",
+             "compute_metrics", "allocate",
              "cite_evidence", "build_rationale", "verify_plan"]
     if not verdict.ok:
         plan = replace(
@@ -62,6 +138,10 @@ def build_plan(
         plan = replace(plan, rationale=build_rationale(request, plan, policy, limits))
         verdict = verify_plan(request, plan, snapshot, store, limits, source_dates, policy)
         tools.extend(["conservative_fallback", "build_rationale", "verify_plan"])
+    independent_verdict = verify_independent(
+        request, plan, store.directory, policy=policy, milestone=config.CURRENT_MILESTONE,
+    )
+    tools.append("verify_independent")
 
     trace = {
         "request": request,
@@ -69,7 +149,17 @@ def build_plan(
         "constraints": {
             "budget_cents": request.budget_cents, "secondary_operator": request.secondary_operator,
             "secondary_limit_pct": request.secondary_limit_pct, "scope_room_cents": rooms,
-            "null_scope_cap_policy": policy, "parsed": [],
+            "null_scope_cap_policy": policy, "parsed": directives,
+            "minimum_outcomes": minimum_outcomes, "secondary_floor": secondary_floor,
+            "max_allocations": rules.max_allocations, "reserve_cents": rules.reserve_cents,
+            "round_projection": rules.round_projection, "min_projected": rules.min_projected,
+            "secondary_bounds": secondary_bounds,
+            "blocks_only": rules.blocks_only,
+            "shared_ad_ids": sorted(rules.shared_ad_ids), "shared_cap_cents": rules.shared_cap_cents,
+            "fixed_prices": [
+                {"scope_id": scope, "ad_id": ad, "amount_cents": amount}
+                for (scope, ad), amount in sorted(rules.fixed_prices.items())
+            ],
         },
         "evidence": {
             "scopes": list(snapshot.scopes.values()),
@@ -89,9 +179,41 @@ def build_plan(
         "unallocated_cents": plan.unallocated_cents,
         "verifier": verdict,
         "initial_verifier": original_verdict,
+        "independent_verifier": independent_verdict,
         "usage": {"model_calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0},
     }
     return plan, trace
+
+
+def describe_decision_rules(request, plan, rules, secondary_bounds, portfolio) -> list[str]:
+    notes = []
+    if rules.reserve_cents:
+        notes.append(f"Hold ${usd(rules.reserve_cents):,} in reserve as requested.")
+    if rules.shared_cap_cents is not None:
+        notes.append(
+            f"The latest visible shared cap is ${usd(rules.shared_cap_cents):,} "
+            f"across {', '.join(sorted(rules.shared_ad_ids))}."
+        )
+    if portfolio:
+        notes.append("Compare whole, nonoverlapping signed booking options on their specified projected counts.")
+    elif rules.fixed_prices:
+        notes.append("Compare the total objective value of complete eligible bookings at their signed prices.")
+    if rules.round_projection:
+        metrics = {(metric.scope_id, metric.ad_id): metric for metric in plan.metrics}
+        for item in plan.allocations:
+            metric = metrics[item.scope_id, item.ad_id]
+            units = projected_outcomes(metric, item.cents)
+            note = f"{item.ad_id} projects {units} whole qualifying outcomes at its booked price."
+            if request.objective == "net_value":
+                gain = booking_value(request, metric, item.cents, True)
+                note += f" Projected net value is ${usd(gain):,}."
+            notes.append(note)
+    for bound in secondary_bounds:
+        notes.append(
+            f"The audit handoff bounds {bound['ad_id']} from {float(bound['best_rate_pct']):g}% "
+            f"to {float(bound['worst_rate_pct']):g}%. Its SQLite secondary report is pending."
+        )
+    return notes
 
 
 def cite_evidence(

@@ -8,3 +8,4 @@ DEFAULT_OUTPUT = ROOT / "output.csv"
 TRACE_DIR = CODE_DIR / "traces"
 
 NULL_SCOPE_CAP_POLICY = "uncapped"
+CURRENT_MILESTONE = 2
