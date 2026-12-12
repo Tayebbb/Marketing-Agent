@@ -189,10 +189,15 @@ def recompute_metric(
 
 def verify_independent(
     request: Request, plan: Plan, directory: Path, *, policy: str = "uncapped",
-    milestone: int = CURRENT_MILESTONE,
+    milestone: int = CURRENT_MILESTONE, observed_source_ids: set[str] | None = None,
 ) -> VerifyResult:
     errors = []
     warnings = []
+    if observed_source_ids is not None:
+        for ref in plan.evidence_refs:
+            if isinstance(ref, dict) and isinstance(ref.get("source_id"), str):
+                if ref["source_id"] not in observed_source_ids:
+                    errors.append(f"Citation absent from case tool evidence: {ref['source_id']}")
     directives = defaultdict(list)
     for item in parse_question(request):
         directives[item.kind].append(item.params)
@@ -200,7 +205,8 @@ def verify_independent(
         groups, scopes, limits = read_snapshot(connection, request)
         check_citations(connection, request, plan, limits, errors)
         if milestone >= 3:
-            check_m3_outputs(connection, request, plan, groups, scopes, limits, directives, policy, errors)
+            check_m3_outputs(connection, request, plan, groups, scopes, limits, directives, policy, errors,
+                             retrieved_source_ids=observed_source_ids)
         extra_clearances = {
             pair: check_extra_audits(
                 connection, request, plan, records, directives[Kind.ADDITIONAL_SECONDARY_LIMIT], errors,
@@ -327,7 +333,8 @@ SOURCE_TABLES = {
 }
 
 
-def check_m3_outputs(connection, request, plan, groups, scopes, limits, directives, policy, errors):
+def check_m3_outputs(connection, request, plan, groups, scopes, limits, directives, policy, errors,
+                     *, retrieved_source_ids=None):
     cited = {ref.get("source_id") for ref in plan.evidence_refs if isinstance(ref, dict)}
     if not isinstance(plan.comparisons, list) or not isinstance(plan.creative_recs, list):
         return
@@ -355,7 +362,8 @@ def check_m3_outputs(connection, request, plan, groups, scopes, limits, directiv
                 errors.append(f"Invalid comparison {field}")
         comparison_id = comparison.get("comparison_id")
         if comparison.get("status") == "analyzed" and isinstance(comparison_id, str):
-            if not (ANALYSIS.search(request.question) or pending):
+            if not (ANALYSIS.search(request.question) or pending or
+                    (retrieved_source_ids is not None and comparison_id in retrieved_source_ids)):
                 errors.append(f"Analysis {comparison_id} lacks a comparison trigger")
             if comparison_id in seen:
                 errors.append(f"Duplicate analysis {comparison_id}")

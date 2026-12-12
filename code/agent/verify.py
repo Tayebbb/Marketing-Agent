@@ -12,6 +12,7 @@ def verify_plan(
     request: Request, plan: Plan, snapshot: Snapshot, store: EvidenceStore,
     limits: dict[tuple[str, str], EffectiveLimit], source_dates: dict[str, date | None],
     policy: str, *, milestone: int = config.CURRENT_MILESTONE,
+    observed_source_ids: set[str] | None = None,
 ) -> VerifyResult:
     errors = []
     valid_allocations = [
@@ -71,6 +72,8 @@ def verify_plan(
             errors.append("Evidence reference has invalid fields")
             continue
         source_id = reference["source_id"]
+        if observed_source_ids is not None and source_id not in observed_source_ids:
+            errors.append(f"Cited ID was not retrieved by this case: {source_id}")
         if source_id not in source_dates:
             errors.append(f"Cited ID does not exist in the selected evidence: {source_id}")
         elif source_dates[source_id] is not None and source_dates[source_id] > request.as_of:

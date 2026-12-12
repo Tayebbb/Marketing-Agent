@@ -26,12 +26,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cases", nargs="+", metavar="CASE_ID",
                         help="Space- or comma-separated case IDs")
     parser.add_argument("--no-llm", action="store_true",
-                        help="Use deterministic tools (the default in M0/M1)")
+                        help="Use the deterministic M3 baseline")
+    parser.add_argument("--mode", choices=("baseline", "agent"), help="Use baseline or agent mode (default agent)")
+    parser.add_argument("--model", choices=(config.RESPONSES_MODEL, config.ESCALATION_MODEL), default=config.RESPONSES_MODEL)
+    parser.add_argument("--concurrency", type=int, default=8)
+    parser.add_argument("--budget-usd", type=float, default=150)
+    parser.add_argument("--no-vision", action="store_true")
     parser.add_argument("--run-id", type=safe_id,
                         default=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
     parser.add_argument("--constraint-coverage", action="store_true",
                         help="Audit question and limit-note templates and write a JSON report")
     args = parser.parse_args(argv)
+    if args.concurrency < 1 or not 0 < args.budget_usd <= 150:
+        parser.error("Concurrency must be positive and the per-run budget must be in (0, 150].")
+    if args.no_llm and args.mode == "agent":
+        parser.error("--no-llm cannot be used with --mode agent")
+    mode = args.mode or ("baseline" if args.no_llm else "agent")
     if args.output.resolve().is_relative_to(config.DATASET.resolve()):
         parser.error("Output must be outside the supplied dataset")
     if args.output.resolve() == args.input.resolve():
@@ -62,6 +72,14 @@ def main(argv: list[str] | None = None) -> int:
         return int(report["unparsed_rule_like_count"] > 0)
 
     store = EvidenceStore(database)
+    if mode == "agent":
+        from agent.llm.run import run_agent
+
+        for request in requests:
+            safe_id(request.case_id)
+        return run_agent(requests, store, config.TRACE_DIR / args.run_id, args.output,
+                         model=args.model, concurrency=args.concurrency, budget=args.budget_usd,
+                         inspect_media=not args.no_vision)
     rows = []
     failed = []
     initial_failures = 0
