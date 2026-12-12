@@ -1,0 +1,53 @@
+"""Adversarial evaluator controls using in-memory copies of a real shipped row."""
+
+import json
+from copy import deepcopy
+
+from .audit import evaluate, parse_row
+
+
+def run_mutations(request, original, trace, baseline, index):
+    parsed = parse_row(original)
+    allocations = parsed["allocations_json"]
+    get_metrics = [entry for entry in trace["tool_results"] if entry["tool"] == "get_metrics"
+                   and any(source.startswith("outcome-report_") for source in entry["result"]["source_ids"])]
+    applies = [entry["effective"]["limit_id"] for entry in trace["evidence"]["limits"]
+               if entry["effective"].get("limit_id")]
+    measurement = get_metrics[0]
+    report = next(source for source in measurement["result"]["source_ids"] if source.startswith("outcome-report_"))
+    delivery = index.records[report]["delivery_id"]
+    cutoff = request.as_of.isoformat()
+    future = next((source for source, record in index.records.items() if source.startswith("outcome-report_")
+                   and record["delivery_id"] == delivery and record["reported_on"] > cutoff), None)
+    if future is None:
+        future = next(source for source in index.records if source.startswith("outcome-report_") and index.date(source) > cutoff)
+    substitute = next(source for source in index.records if source.startswith("outcome-report_") and source != report
+                      and index.date(source) <= cutoff and source not in measurement["result"]["source_ids"])
+
+    wrong_amount = deepcopy(allocations)
+    wrong_amount[0]["allocation_usd"] += 1
+    extra_reference = [*parsed["evidence_refs_json"], {"source_id": future, "detail": "Injected post-cutoff report."}]
+    missing_limit = [item for item in parsed["evidence_refs_json"] if item["source_id"] != applies[0]]
+    wrong_trace = deepcopy(trace)
+    wrong_tool = next(entry for entry in wrong_trace["tool_results"] if entry == measurement)
+    wrong_tool["result"]["source_ids"] = [substitute if source == report else source
+                                         for source in wrong_tool["result"]["source_ids"]]
+    injected_rationale = original["rationale"] + " A post-flight customer survey proved first-week preference reached 99%."
+    controls = (
+        ("wrong_amount", {**original, "allocations_json": json.dumps(wrong_amount)}, trace, "budget_balance"),
+        ("future_citation", {**original, "evidence_refs_json": json.dumps(extra_reference)}, trace, "future_evidence"),
+        ("ungrounded_claim", {**original, "rationale": injected_rationale}, trace, "invented_research"),
+        ("wrong_report", original, wrong_trace, "wrong_report"),
+        ("missing_limit", {**original, "evidence_refs_json": json.dumps(missing_limit)}, trace, "missing_limit"),
+    )
+    unmodified = evaluate(request, original, trace, baseline, index)
+    if unmodified.level() == "FAIL":
+        raise ValueError("Mutations need a control row with no deterministic FAIL")
+    findings = []
+    for label, row, candidate_trace, expected in controls:
+        verdict = evaluate(request, row, candidate_trace, baseline, index)
+        expected_check = any(severity == "FAIL" and code == expected for entries in verdict.issues.values()
+                             for severity, code, _ in entries)
+        findings.append({"mutation": label, "verdict": verdict.level(), "expected_check": expected,
+                         "caught": verdict.level() == "FAIL" and expected_check})
+    return {"case_id": request.case_id, "control_verdict": unmodified.level(), "mutations": findings}

@@ -907,3 +907,142 @@ and purpose is in `traces/m4-scored/usage.jsonl` and `traces/m4-scored/summary.j
 The column deltas and before-and-after examples are in
 `traces/m4-scored/comparison_report.json`. Agent mode is the default and
 `--mode baseline` still runs M3.
+
+
+## M5 decisions (evaluator) - 2026-12-13
+
+Context: M4 done (143 tests, both verifiers 500/500, 5 Astra escalations, 3 baseline fallbacks, $32.47 spent). User wants offline-first evaluation and minimal new API calls.
+
+Decisions
+1. Offline first. Default evaluator run makes zero API calls. Inputs: output.csv, code/traces/m4-scored (per-case trace has tool_calls, tool_results, responses, semantic_checks, semantic_history, verifier, independent_verifier, used_baseline, agent_errors), code/traces/m3-baseline, cached decision judgments (traces/decision-cache), usage.jsonl.
+2. Three axes per case. Evidence: every cited source_id appears in that case's tool_results; as_of leakage recheck; required evidence classes retrieved (metrics for each candidate, limits, relevant comparison when question refers to one). Reasoning: rationale numbers and ids recomputed from the output record; claims in creative/comparison text traced to tool_results; cached semantic_checks reused. Decision: independent verifier recompute plus constraint/budget/capacity checks plus A1 report. Verdict PASS / WARN / FAIL with reason and the relevant steps.
+3. Delta vs M3: per case classify agent output vs m3-baseline as identical, rationale-only, allocation changed, creative changed, test proposal changed, test inputs filled. Report counts and, for allocation changes, whether the verifier still passes. Answer "did the agent improve beyond rewording" with numbers, not narrative. Allocation deltas should be near zero by design (code owns numbers); the value is expected in test inputs, creative picks and comparison selection, so measure those.
+4. Fallback review: 3 cases used baseline. Explain cause from agent_errors and responses; repair only if the cause is cheap and the expected gain is real (e.g. schema/timeout/transient). Rerun at most those cases, merge into output.csv only if both verifiers pass, keep previous trace as superseded.
+5. Semantic checks: reuse cached Decisions judgments. New luna calls only via --semantic-gaps for cases with no cached judgment where a deterministic trigger fires, hard cap 60 calls. Advisory unless M4 benchmark thresholds (recall>=0.85, FPR<=0.10) were met for that question type.
+6. Evaluator independence: it must not import allocator or agent verifier logic; reuse verify_independent only. Prove it with a seeded-defect test: inject wrong amount, future-dated citation, ungrounded claim, wrong report, missing limit into copies of real rows; evaluator must FAIL each.
+7. usage_report.md generated from usage.jsonl for the run that produced output.csv; include per model/purpose calls, tokens, cost, cached tokens, escalations, retries and wall time; reconcile to the $32.47 total and state that exploratory/benchmark runs are listed separately.
+8. Selective rerun rule: only cases proven defective by the evaluator; no full reruns. Preserve validated rows.
+9. SUBMISSION.md conformance check as a script: evaluation.md has one verdict per case_id; usage_report.md exists; traces included; no .venv, .env, dataset, caches in staging; README run command; zip layout. Staging itself is M6.
+
+Findings from my light check: evaluation.md, usage_report.md and evaluation/main.py are currently empty placeholders; per-case traces already carry everything needed, so no new instrumentation is required.
+
+### M5 implementation and findings
+
+Run the evaluator with `python code/evaluation/main.py`. It reads the
+shipped CSV, the frozen M3 output, the saved M4 tool responses, and the
+read-only SQLite tables. It reconstructs the rollout using
+`verify_independent` and checks the CSV metric projection against the
+recomputed record and report IDs. It separately checks what the agent
+actually retrieved, whether sources were current and scoped, whether the
+design answered the test question, and whether the rollout agreed with
+the written recommendation and explicit clearance. It does not import
+the allocator or the primary verifier.
+
+| Axis | PASS | WARN | FAIL |
+|---|---:|---:|---:|
+| Evidence | 327 | 173 | 0 |
+| Reasoning | 202 | 297 | 1 |
+| Decision | 482 | 0 | 18 |
+| Overall | 139 | 342 | 19 |
+
+The 19 failures comprise 16 funded rollouts the rationale says to hold,
+two omissions of explicit signed artwork conditions, and one test that
+changes copy when the client asked to isolate the first flavor shot.
+For example, `case_71` funds `ad_201` while its rationale says to hold
+launch and identifies a different ad as matching the signed creative
+requirement. Numeric verification can pass on both halves of that
+contradiction because it validates dollar amounts against the available
+structured constraints. The evaluation flags the contradiction in the
+shipped instructions without asserting that the text alone proves a
+different allocation is feasible.
+
+Of 1,107 candidate pairs, 1,101 had a direct metrics lookup. Of 6,113
+formal citations, 6,097 appeared in case tool results and 16 came from
+the frozen M3 evidence. Served media observations were used by the
+evaluator in 90 cases. Fifty-seven requested references were disclosed
+as missing or unusable. That is a retrieval gap, while a claim asserting
+what an unretrieved record proves would fail the evidence check. Retrieved
+source IDs appeared in the rationale alone 172 times and should have
+been promoted to the structured references.
+
+M4 added value to part of the dataset. In 381 cases only the rationale
+or citation list changed, and three were identical. Allocations stayed
+the same. Twenty-six cases gained full, cutoff-valid comparisons from
+retrieved records. `case_41` gained both arms of the opening-line test
+and explains the limits of the causal interpretation. Creative output
+changed in 66 cases, with a newly retrieved reference in 62. For
+`case_86`, the cited segment moved to the actual opening and the test
+isolates the caption while preserving the approved rider footage.
+Reference additions measure grounding opportunities. They do not
+establish that every edit improved.
+
+Test designs changed in 88 cases, and 29 stated more of the measured
+controls. `case_88` specifies distinct New York recipients and holds
+the image, offer, CTA, landing page and fulfillment process fixed for
+the model-check wording. No proposal gained a price or schedule input
+and 119 stayed unpriced. M4 added explicit missing-information
+disclosures in 307 cases, of which 282 named at least one need beyond
+general pricing or approval. M3 had no standalone missing-information
+field. Those counts identify disclosures in shipped M4 text, rather
+than measuring how many unknowns were resolved. `case_195` illustrates
+both sides of the change. Its proposal now tests whether to show one
+flavor alone in the opening, yet its creative recommendation cites
+catalog copy for a visual detail.
+
+M5 reused 2,481 matched Luna answers across 497 cases. The match
+requires the reviewed creative, finding, claim, or proposal to be in the
+shipped row. Judgments on rejected drafts and routing answers do not
+grade the fallback. The cached claim and test checks produced 271 and
+89 advisory flags. Luna's M4 benchmark qualified escalation routing
+only. Prose checks use bounded patterns for source IDs, numbers and
+contradictions. They cannot verify every free-text inference. A
+syntactically grounded visual reference can still carry a weak
+interpretation.
+
+The three fallbacks remain the original M3 rows. `case_52` needs
+separate copy and signed crop citations, `case_100` needs a served-shot
+reference and the requested first-flavor comparison, and `case_305`
+needs a typed on-screen headline reference plus a clearance-preserving
+edit. Their saved drafts already expose the representational failure.
+Another model attempt alone would not resolve it. No cases were rerun
+and output.csv was preserved.
+
+The five seeded defects all failed their intended checks against the
+original passing `case_37` control. They covered an incorrect amount,
+a future citation, a fabricated survey claim, a wrong report ID, and an
+omitted effective limit. The evaluator matched the 37 published sample
+allocations and 540 metric values. All passed the independent decision
+recompute, with 11 overall PASS and 26 WARN. The A1 audit identified
+80 eligible null-cap scopes across 73 cases. The current policy
+funded $7,091 across 67 affected cases. Excluding null caps would remove
+those approvals. The audit does not estimate where that money would go.
+
+The scored usage log reconciles to $15.31 for 2,973 requests and
+8,854,096 tokens. Earlier work contributes $17.16, so the repriced
+development total is $32.47. The development logs initially recorded
+$32.42 before repricing Responses cache writes with the pinned tariffs.
+M5 made zero new API calls. The disabled `--semantic-gaps` option
+requires a deterministic trigger and no matching judgment. It reserves
+at most 60 attempts in a persistent ledger and reuses results from a
+prior gap audit.
+
+The local conformance check passed 500 case IDs, the CSV contract, the
+reports and the scored traces. Run it with
+`python code/evaluation/conformance.py`. It can also inspect the M6
+stage and archives once those exist. Before submission, reconcile the
+16 funded holds first. Then make served media and signed clearances
+typed inputs to eligibility and creative verification, and add
+cutoff-safe retrieval for requested peer records. Recheck the affected
+cases against the same M5 audit after making those changes.
+
+## M6 decisions
+
+**Which was wrong, allocation or rationale?** The allocation. Sixteen cases funded an ad while the agent's own text said to hold it. The agent had read restrictions the numeric allocator cannot see: a signed handoff clearing a different creative, or a placement requirement the funded ad's copy does not satisfy. Editing the rationale would hide a compliance error, so the restriction becomes a structured eligibility finding that the allocator enforces before spending, and the rationale is regenerated from the final allocation.
+
+**Three kinds of evidence.** Catalog copy is what the database says the caption is. Served artwork is what a recorded observation of the delivered image shows at a frame or timestamp. Signed clearance is a dated client note that authorises a creative. They answer different questions and fail differently, which is why three fallback cases cited a signed note as copy or a catalog caption for on-image text. Each claim must match its kind.
+
+**Warnings are not all defects.** Of 342, about 121 are a mechanical citation gap we fix. About 84 insufficient-evidence and 49 disclosed-missing-delivery warnings are honest uncertainty and stay, counted and explained. The 22 contradicted claims could mislead a reader and are fixed.
+
+**Cost stance.** $32.47 is spent. Fixes are offline first. Only cases that need new reasoning are rerun, capped at 25 cases and $5, with no full rerun. The evaluator is re-run on the final output and the M5 results are kept for an honest before/after.
+
+**Trade-off to state if asked.** A blocked-ad exclusion reduces spend on the ad with the better cost per outcome in some cases (case_93: $7.04 vs $9.51). That is intended: compliance with the client's signed requirement outranks the primary metric.
