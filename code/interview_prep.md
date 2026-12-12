@@ -1,6 +1,6 @@
 # Campaign Agent Architecture and Interview Prep
 
-Status: architecture recommendation recorded on 2026-12-12. No implementation or official dataset changes were made in this session.
+Copilot recorded the architectural recommendation on 2026-12-12. Codex's M0/M1 implementation notes and run results follow the planning notes below.
 
 ## Executive decision
 
@@ -557,3 +557,88 @@ The LLM decides how to interpret the request. It reads unusual constraints, deci
 - **When greedy is optimal:** the capacity limits are nested. Each pair has a cap, each scope has room shared by its pairs and the budget covers everything. A scan of all `ad_limits.reason` text found no ad cap shared across scopes. Nested capacity limits like these form a polymatroid, and greedy is optimal for a linear objective over a polymatroid. Max-confirmed-outcomes and net value are linear in spend. CPO follows the sample policy of funding every passing pair by efficiency order, rather than minimizing the blended ratio. Greedy is not optimal for 0/1 blocks or for at-most-N limits. Synthetic tests prove both properties: a 300-instance comparison against brute force must match, and the known failures are marked strict `xfail` until the M2 exact modes are built.
 - **Model choice D1** is deferred until before M4. We will choose based on measured quality, cost, latency and multimodal support on the samples. It does not block M0–M3.
 - **Single transcript:** the canonical `log.txt` is in the shared checkout at `F:\hackerrank-orchestrate-december26-tayebbb`, beside `AGENTS.md`, which is the submission checkout. My worktree entries were copied verbatim into it, with a migration note. The worktree copy was moved out of the repository as a backup, so no second working log remains.
+
+## M0/M1 implementation notes from Codex
+
+Copilot decided the module boundaries, the temporal evidence rules, the capacity hierarchy, the provisional policies, and the milestone order. Codex implemented that design and ran the checks below. The planning sections above describe the intended later milestones as well as the baseline.
+
+### Walk through one request
+
+1. `main.main` reads the chosen request CSV with `db.read_requests` and applies the case filter in input order. `db.to_cents` converts source USD with `Decimal`. `Database.rows` reads the six M1 tables through SQLite `mode=ro` URIs.
+2. `EvidenceStore` indexes the small tables once. `evidence.build_candidates` looks up case scopes, then joins cutoff-eligible deliveries to the catalog for this campaign. Ineligible scopes and peer ads are recorded as excluded, so they cannot populate the decision metrics or join the ranking.
+3. `latest_visible` filters by the cutoff before choosing a revision. Only the requested outcome-stage event and secondary metric enter the counts. If the latest visible date ties, the highest numeric report suffix wins. `aggregate_pair` pools spend and selected counts only within the same scope and ad. A null outcome report is pending and an absent outcome series is unavailable. For primary aggregation, any pending delivery makes the pair pending. Otherwise confirmed values are summed when present. A secondary report with an unusable denominator is unavailable. A measured zero stays numeric.
+4. `limits.select_effective_limit` checks both dates and the current-booking note before ranking revisions by effective date, publication date, and limit ID. `pair_cap` takes the smaller available dollar cap. Zero remaining operational capacity overrides it. Positive capacity in operational units is retained for explanation. `scope_room` creates a single spend counter per scope and applies the configured A1 policy.
+5. `metrics.compute_metrics` produces the numbers and the funding decision. With historical spend `S` in cents, qualifying outcomes `Q`, and unit economics `V` and `I` in cents, cost per outcome is `S / Q`, max-confirmed-outcomes reports `Q`, and net value is `(V - I) × Q - S`. The first two objectives rank by `Q / S`. Net value ranks by `net / S` and requires positive net value. CPO is unavailable at zero outcomes. A pair with zero historical spend has no defined efficiency score and is excluded. The secondary rate is `100 × sum(numerators) / sum(denominators)`, checked as an exact fraction against either operator before display rounding.
+6. `allocator.allocate` sorts by descending score and then scope ID and ad ID. It allocates the minimum of pair room, shared scope room, and remaining budget. `orchestrator.build_plan` reconciles unallocated cents against the request budget, attaches source references and builds a rationale. `verify.verify_plan` checks scope eligibility, ad ownership, fundability, caps, reconciliation, citation visibility, and field semantics. The zero-booking fallback keeps the original failure in the trace and verifies the fallback before serializing it.
+7. `serialize.output_row` converts cents to USD, rounds display values, and encodes compact JSON. It includes the confirmed secondary numerator and denominator so the displayed rate is auditable. `write_csv` writes UTF-8 with LF under the eight-column contract. A per-case trace records selected snapshots, rejected limit revisions, A1/A2 diagnostics, funding exclusions, each rank step and the verifier result.
+
+### Worked examples and debugging
+
+- `case_03` on December 11 selects pending `secondary-report_30` for `delivery_27` and `secondary-report_41` for `delivery_37`. Final revisions `secondary-report_31` and `secondary-report_42` are published December 12. The cutoff plan allocates $73 to `ad_06` in `scope_76`, with $112 available.
+- `case_16` has $75 of room in `scope_93`. `ad-limit_05` caps `ad_69` at $30, so `ad_70` can use the remaining $45. In `case_26`, `ad-limit_06` caps `ad_120` in `scope_70` at $25. After a booking in `scope_113`, the remaining budget permits another $50 in `scope_70`, leaving $30 of scope room. The initial test incorrectly expected both samples to exhaust scope room. The corrected tests assert the exact room transitions and final budget in each case.
+- `case_59` at its actual July 24 cutoff selects `ad-limit_737` and excludes `ad-limit_738` on dates. Advancing the test cutoff one day makes that revision visible, and its next-cycle note still excludes it. The first fixture expected the note test to fire at the earlier cutoff. Separately, this case lacks request-level unit value and has signed finance notes in `ad-limit_737` and `ad-limit_739`. Its M1 plan leaves $135 unallocated. Per-ad finance terms are an M2 dependency.
+- `case_636` and `case_637` include the reviewed counts behind their worked secondary rates. The first strict sample run exposed missing count keys. The serializer now emits real numerator and denominator values for every confirmed secondary rate. The sample test also checks all worked metric metadata and any worked spend and outcome fields.
+- `case_148` selects `ad-limit_181` for `ad_46` in `scope_721`. It records zero operational capacity and the pair receives zero budget.
+- `case_109` has no recorded cap on `scope_366`. With A1 `uncapped`, `ad-limit_79` still caps `ad_61` at $67. The `exclude` policy gives that scope zero room. The trace carries `uncapped_scope`, `assumptions: ["A1"]`, and the source ID.
+
+### What the allocator tests establish
+
+The brute force oracle enumerates feasible whole-dollar allocations independently of rank order for 300 seeded capacity instances, and evaluates each instance for both linear objectives. It scales fractional scores to a common denominator for the exhaustive comparison. This checks the implementation of greedy under the planned hierarchy. The two strict expected failures cover a signed $100 indivisible block and a one-allocation directive. Those cases add constraints that fall outside M1's shared scope and budget model.
+
+### Run results for December 12, 2026
+
+- `python -m pytest code/tests -q -rx` finished with 71 passes, zero failures, and two strict expected failures in 6.29 seconds on Python 3.12.9. The suite also injects an overbooking into the allocator to verify that the verifier catches both the pair and scope violations and approves the zero-booking fallback.
+- The M0 smoke run generated 500 rows with empty JSON arrays before the decision logic was connected. The final M1 command `python code/main.py --no-llm --run-id m1-baseline` wrote the development CSV and 500 traces in 0.907 seconds. The verifier passed all 500 on the first check. The CSV had the exact header, all 500 input IDs in order, compact JSON arrays, UTF-8 with no BOM, LF endings, and cent-level budget reconciliation.
+- The worked-sample run used `python code/main.py --input dataset/sample_marketing_requests.csv --output code/traces/m1-sample-final/output.csv --no-llm --run-id m1-sample-final`. All 37 allocation sets and unallocated amounts matched. All 540 statuses and values matched, including 476 numeric values and 64 nulls. A separate export audit caught five harmless-to-ranking but invalid-to-format float tails, such as `3.2800000000000002`. A single integer-cents division at serialization eliminated all five and a regression test checks the output spelling.
+- A1 affected 80 eligible scopes in 73 scored cases, and 18 of those scopes had no ad-limit rows. The default run allocated $7,177 to affected scopes. A separate 500-case run with `config.NULL_SCOPE_CAP_POLICY` set to `exclude` funded $0 in affected scopes. Allocations changed in 67 cases, $497 moved to other scopes, and $6,680 became unallocated. Both runs passed verification for all 500 cases.
+- A2 found zero visible same-date tie groups. The supplied outcome and secondary schema uniqueness constraints prevent ties on the same delivery and metric series. The synthetic test verifies that numeric suffix 10 wins over 9 when such data is supplied and that a later publication remains outside the cutoff.
+- SHA-256 checks found all 131 dataset files intact. `sample_output.csv` served as an expected result in the test and audit only.
+
+The verifier checks the M1 rules. A scored request can pass those rules while the baseline still misses a later-milestone requirement. For example, `case_63` includes signed indivisible bookings `ad-limit_707` for $131 and `ad-limit_709` for $62. The M1 shared-cap allocator books $62 and $83 at that scope, so the $83 portion does not satisfy the signed $131 block. This is the exact-mode gap identified by Copilot's M2 plan. The full run has zero model calls, comparison analysis and creative arrays are empty, and the independent evaluator belongs to M5.
+
+## Architect review of M0/M1 (2026-12-12, independent re-check)
+
+I reran the work myself instead of trusting the report: `pytest` gave 71 passed and 2 strict xfails, and the 500-case CLI run took 0.85 s with 500/500 verifier passes. `output.csv` has the exact header, 500 rows, LF only, no BOM and valid JSON in every array column. I read every `agent/` module and queried the raw SQLite files directly.
+
+**Verdict: accept M1 as the baseline and fold all fixes into M2.** Nothing found is a regression in M1 scope. The gaps are features M1 deliberately skipped, plus verifier weaknesses that M2 must fix before more logic is added.
+
+### A1 (null scope cap): keep "uncapped", and the reason is data
+
+- Briefs and official docs say nothing about it. The decision therefore rests on the generator's patterns.
+- Scored scopes with a cap: 404 equal the request budget exactly and 174 are lower; none is higher. Under "uncapped" a null scope gets `min(ad limit, budget)`. For the typical template that is identical to a scope with `cap == budget`. So null behaves as the generator's "no scope-level limit".
+- Null caps are spread across 26 of 30 campaigns in every template family, including the same templates where the twin scope has `cap == budget` and the same ad-limit row (for example the 50%-of-budget "Current approved ceiling"). The ad limit is the intended binding rule.
+- Treating null as `$0` would leave `$6,680` unallocated and change 67 of 500 cases. That would make the system refuse nearly all funding in a template family where a sibling case funds it, which has no business rationale.
+- All 468 ineligible scopes also have null caps, so "null" is also the generator's default for scopes that simply carry no number. Eligibility, not cap, is what excludes a scope.
+- Decision: A1 stays "uncapped". The flag, trace field, citation and rationale wording remain, the policy switch remains, and the M5 evaluator reports funded A1 dollars. Residual risk is about 73 of 500 cases and is documented, not hidden.
+
+### Verifier independence: not good enough yet
+
+I fed `verify_plan` deliberately wrong plans. It caught: one cent over a cap, over budget, unknown scope, peer-campaign ad, unreconciled cents, a nonexistent citation, a future-dated citation, a forged fundable flag and a flipped `meets_limit`. It missed:
+
+- a wrong primary metric value (it only checks the type, it never recomputes);
+- a secondary rate inconsistent with its own numerator and denominator;
+- a feasible but clearly worse allocation (no optimality or consistency check);
+- and it shares `pair_cap` and `scope_room` with the allocator, so a bug in those would pass silently.
+
+M2 fix: add a verifier path that recomputes metrics and caps from the raw SQL snapshot using its own small functions (no import from `limits`, `metrics` or `allocator`), compares them to the plan, and re-solves the objective with a separate brute-force or exact enumeration for small instances to check optimality. Tests include these deliberately wrong plans.
+
+### Similar problems to case_63 and case_59: a whole family, not two cases
+
+A keyword survey of the 500 scored questions found directive-driven families that M1 ignores:
+
+- 22 "at most one / one complete block / full-budget alternatives" cases. M1 splits money across more than one pair in 10 of them.
+- 52 net_value cases. 16 have a blank `outcome_value_usd` and need the signed per-ad contribution from `ad_limits` notes. M1 marks them `unavailable` and leaves the budget unallocated.
+- About 50 cases with minimum-outcome wording, 20 with "round down" projection wording and 21 with reserve or hold-back wording.
+- Only 3 of the 37 samples are not cost-per-outcome, so net_value and max-outcome logic is weakly validated by samples. M2 must add targeted unit tests from the scored families, using only the question and notes, not guessed answers.
+
+### Leakage, report selection, capacity checks
+
+- Limit selection: I replayed it over every multi-row ad-limit group. There are zero ties and every superseded row is dropped by date or by the not-approved pattern. Next-cycle rows (effective after the cutoff and reported after the cutoff) are ignored. No future row is used.
+- Deliveries after the cutoff and peer or other-campaign ads are excluded by `build_candidates`. The verifier rejects any cited ID dated after the cutoff.
+- A2 same-date report ties: zero visible, so the suffix tie-break is untested but harmless.
+- `window_days` is odd on 49 secondary rows. Samples show it is not a partial-window trigger. It looks like the review period for A/B test timing, so it belongs to M3 and should be checked against cases 636 and 637.
+- Capacity: `remaining_capacity` appears on only 18 limit rows. Its units are treated as a zero-only block. M2 must read the note text of those rows before assuming more.
+
+### Why not fix first
+
+Every issue touches the same module that M2 builds (limit-note and question parsers, exact modes, verifier). Fixing the verifier first on its own would be rewritten again, so M2 starts with the verifier work and test-first adversarial cases.
