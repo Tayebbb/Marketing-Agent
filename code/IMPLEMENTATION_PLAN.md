@@ -276,7 +276,7 @@ flowchart LR
 |---|---|---|
 | **M0** | Scaffolding: module skeletons, `db.py`, `models.py`, CLI, trace writer, CSV writer with exact header, pytest setup | `python code/main.py --no-llm` writes 500 rows with valid empty arrays; header exact; LF; UTF-8 |
 | **M1** | Deterministic baseline: Sections 3–5 (no constraints beyond eligibility/limits), decision_metrics for every eligible campaign pair with deliveries, evidence_refs, templated rationale, `verify.py` | 37/37 sample allocations and unallocated match exactly; decision_metrics statuses/values match samples (±0.01); verify passes 500/500; synthetic allocator tests 1–8 pass, 9 xfail(strict); A1 case count reported; runtime < 60 s |
-| **M2** | Limit-note + question template parsers, exact enumeration modes, per-ad values, min outcomes, projection floor, coverage report | Samples still 37/37; coverage report: 0 unreviewed rule-like sentences; unit tests per family |
+| **M2** | Independent verifier (own recompute from SQL, optimality check, adversarial tests), limit-note + question template parsers, exact enumeration modes (one-block, indivisible, full-budget alternatives), per-ad values (16 net_value cases), min outcomes, projection floor, reserves, coverage report | Samples still 37/37; coverage report: 0 unreviewed rule-like sentences; unit tests per family |
 | **M3** | Comparisons (analyzed + proposed calculator), deterministic creative triggers, evidence refs for them | case_01/636/637 comparison fields match; arithmetic tests pass |
 | **M4** | LLM orchestrator, tool schemas, constraint fallback, creative drafting, gated vision with cache, usage recording | Full run with LLM ≤ agreed cost cap; verify 500/500; samples still 37/37; usage recorded per call |
 | **M5** | Independent evaluator + `evaluation.md` + `usage_report.md` generator | One verdict per scored case; evaluator agrees with agent on 37 samples; disagreements listed |
@@ -290,7 +290,7 @@ may only replace it if they pass the same regression checks.
 
 | ID | Assumption or decision | Status | Independent check |
 |---|---|---|---|
-| A1 | Null eligible scope cap means no scope cap | Provisional; affects 73 scored cases | Policy switch; M5 evaluator A1 report |
+| A1 | Null eligible scope cap means no scope cap | Decided 2026-12-12 after review: keep. 404 capped scopes equal the budget, so null behaves like cap=budget; `exclude` would idle $6,680 in 67 cases. Affects 73 scored cases | Policy switch; M5 evaluator A1 report |
 | A2 | Ties in outcome reports use the highest numeric `report_id` suffix | Provisional; not tested by samples | M1 trace counts same-date ties; review if more than 0 |
 | A3 | Greedy is optimal for nested linear capacity limits | Proven for this case; checked by synthetic test 8 | M2 reruns the test with exact modes |
 | D1 | LLM runtime model for M4 | Deferred until before M4; select on measured quality, cost, latency and multimodal support | Small benchmark on samples before M4 |
