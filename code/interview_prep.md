@@ -734,3 +734,176 @@ The two forward commits are `d9ff6f2` for previously completed M2 work and `41df
 **Prompt-injection safety.** Ad copy, briefs and limit notes are data, never instructions; the system prompt says so and tool results are wrapped as data.
 
 **Key issue found.** OPENAI_API_KEY is not set in this shell (length 0). The user must export it before Codex can run. It must never be written to files, traces or logs.
+
+## Decisions API addendum (2026-12-12, architect)
+
+**Correction.** I earlier said there was no "Decisions API". That was wrong. The official guide (developers.openai.com/api/docs/guides/decisions) documents it as generally available: `POST /v1/decisions` / `client.decisions.create`, model `gpt-6-luna` only, shared `input` (text, images, `input_json`, or conversation items including tool calls and outputs) plus up to 400 named `questions` of type `predicate` (probability 0-1), `choice` (one of fixed values with probabilities and confidence) or `score` (ordered rubric levels). It is about 10x faster than Responses and supports prompt caching. It does not generate text or call tools; the guide itself points to Responses with structured outputs for that. The product-content-review cookbook uses it exactly as a judge: shared evidence in `input`, one question per criterion, `match/mismatch/insufficient_evidence` choices, and application code mapping answers to actions. It warns that answers can be wrong even at high confidence.
+
+**Decision.** Responses stays the orchestrator. Decisions is added for focused checks where a typed, cheap, fast judgment is what we need, and only where measured useful:
+1. *Claim support (M4 signal, M5 check).* For each creative recommendation, comparison finding and rationale claim, pass the retrieved evidence as `input_json` and the claim as a `predicate` or `choice` (supported / contradicted / insufficient_evidence). This catches unsupported claims and causal overclaims (crediting one element when two varied) that deterministic checks cannot.
+2. *Test-design fit.* Does the proposed test answer the question the client asked, and does the decision_rule name the switching metric and the secondary limit.
+3. *Escalation routing.* A `choice` of accept / repair / escalate on the case's final output plus verifier and disagreement flags. Deterministic triggers stay the floor; Decisions can only add escalations, never suppress a required one.
+4. *Visual yes/no checks.* Targeted frame questions ("does the frame at 00:03 show the phone with the on-screen line?") can use predicates on frames at luna cost; open-ended observation still uses Responses vision.
+5. *M5 evaluator.* The semantic checks run on all 500 cases because the cost is pennies (gpt-6-luna $0.10/$0.50 per 1M), and the judge is a different, smaller model than the agent, which helps independence.
+
+**Not used for.** Amounts, eligibility, constraint interpretation, temporal filtering, verification pass/fail, orchestration or free-text generation. Deterministic verifiers remain the gate. Decisions outputs are signals with thresholds, logged with probabilities.
+
+**Benchmark before trust.** Build about 60 cases of seeded errors from M4 outputs plus clean controls: unsupported timestamp or copy line, wrong arm attribution, causal overclaim, rationale statement absent from evidence, test design that ignores the client's question, price not tied to the test. Measure recall and false-positive rate per question type. Gate only where recall >= 0.85 at FPR <= 0.10; otherwise advisory WARN. Also compare luna to the sol judge on a subset and record cost and latency.
+
+## M4 Decisions implementation and benchmark status
+
+The project environment is pinned to OpenAI SDK 3.68.0. Local introspection confirmed
+both `client.decisions.create` and `client.responses.create`. The previously installed
+system SDK, 3.15.0, exposed Responses only. For Decisions, Luna output tokens are
+recorded for usage reporting and have no charge. Short-context pricing per million
+input tokens is $0.10 uncached, $0.01 for cache reads and $0.125 for 30-minute cache
+writes. The standard Responses rates for the four model IDs are pinned in config.
+[Decisions API guide](https://developers.openai.com/api/docs/guides/decisions#pricing-and-availability)
+[OpenAI standard pricing](https://developers.openai.com/api/docs/pricing)
+
+`Decisions.check_case` takes a Responses draft, its case-bound tool results, the
+trace, and the deterministic escalation flag. Place the call after deterministic
+verification, with structured rationale claims and the original retrieved tool
+payloads. Responses owns any subsequent repair or escalation. The semantic review
+records typed choices, probabilities, confidence, usage, and its suggested actions
+in the trace. A qualifying route can add an escalation. The deterministic route
+still applies regardless of the semantic answer. Refusals and failed calls appear
+as advisory warnings. An optional frame predicate is available for the frame that
+`inspect_media` inspected.
+
+The [exported corpus](evaluation/decision_seeded_errors.jsonl) contains 60 seeded
+errors and 60 paired controls from the frozen M3 output and cutoff-filtered evidence.
+M4 Responses output and `inspect_media` were still pending when the corpus was built. There
+are ten mutations per family, with an arm-assignment conflict injected in five
+arm-attribution cases and five causal cases to exercise the escalation label.
+The 24-example head-to-head slice is fixed before inference and includes two
+error/control pairs per family.
+
+| Question | Positive / negative labels | Luna recall | Luna false-positive rate | Trigger |
+|---|---:|---:|---:|---|
+| Claim support | 40 / 40 | Unmeasured | Unmeasured | Advisory |
+| Test fit | 20 / 20 | Unmeasured | Unmeasured | Advisory |
+| Escalation route | 10 / 110 | Unmeasured | Unmeasured | Advisory |
+
+The initial process had no `OPENAI_API_KEY` and made no benchmark calls.
+The first live measurements are recorded below. The benchmark scores any
+non-support answer as a claim detection, any non-fit answer as a test detection,
+and only `escalate` as a route detection. An abstention on an error reduces recall.
+For enabling a trigger, a clean abstention counts toward the worst-case
+false-positive rate. Each type requires recall ≥ 0.85 and that rate ≤ 0.10.
+
+With the key in the environment, run `python code/evaluation/benchmark_decisions.py`
+to score the exported inputs. The versioned JSON report includes per-example answers,
+recall and false-positive rates per question type, the same metrics for both models
+on the paired slice, and each model's metered cost and median request latency.
+The raw usage log goes under `code/traces/`. Use `--build` only to regenerate the corpus.
+
+The test suite passed 134 tests. A 500-case `--mode baseline` run passed both
+deterministic verifiers and reproduced the M3 CSV byte for byte. The local
+`m3-baseline` tag points to the verified checkpoint `47adb58`. Its CSV and case
+traces are in `code/traces/m3-baseline/`.
+
+### Live Decisions benchmark and API smoke tests
+
+The persistent Windows user environment supplied the key to the benchmark process.
+Luna Decisions returned named choices and probabilities on a synthetic claim.
+Sol and Astra Responses both returned the requested strict JSON object. The three
+smoke calls cost $0.0011125 in total.
+
+All 120 seeded or control examples received Luna answers. A pair of byte-identical
+inputs reused already metered Decisions answers, so the corpus took 118 live calls.
+All 24 examples in the fixed comparison slice received Sol answers.
+
+| Luna question | Recall | False-positive rate | Policy |
+|---|---:|---:|---|
+| Claim support | 37/40 (92.5%) | 11/40 (27.5%) | Advisory |
+| Test fit | 20/20 (100%) | 5/20 (25.0%) | Advisory |
+| Escalation route | 10/10 (100%) | 4/110 (3.6%) | Additive escalation |
+
+| Paired 24 examples | Claim recall / FPR | Test recall / FPR | Route recall / FPR | Metered cost | Median live request |
+|---|---:|---:|---:|---:|---:|
+| Luna Decisions | 100% / 37.5% | 100% / 50.0% | 100% / 13.6% | $0.00242545 | 336 ms |
+| Sol Responses | 100% / 25.0% | 100% / 50.0% | 100% / 9.1% | $0.0734795 | 1,407 ms |
+
+Luna's full-corpus benchmark cost $0.01282355 with a 328 ms median live request.
+The two-model benchmark cost $0.08630305. The route estimate comes from ten
+seeded escalation positives with only two in the paired slice. Use the live M4
+traces to watch how that gate generalizes. Deterministic escalation retains priority.
+The [benchmark report](evaluation/decision_benchmark.json) preserves raw answers
+and the M5 labels.
+
+The no-LLM test-input audit found 119 M3 proposals without a price. None had an
+explicit test price or timing term in the case request, visible notes, available
+comparison text, or relevant brief. General campaign allowances and deadlines
+were excluded from the count because they do not price or schedule the proposed
+test. The audit is saved in `traces/m4-model-benchmark/test-input-audit.json`.
+Any quote the agent suggests has to reproduce the source text and its numeric
+value. A verified quote alone cannot change proposal arithmetic.
+
+The Responses vision pass cached observations for 88/88 media. Two videos
+needed a higher output ceiling to complete all frame observations. Luna agreed
+with the Responses observation on 16/16 selected positive and negative frame
+probes. This measures agreement with the inspection tool on a small slice.
+Frame predicates remain advisory.
+
+### Responses model comparison
+
+Each model started the same 37 worked samples and 40 harder scored requests.
+The hard slice included signed bookings, bounded evidence, proposals with
+partial terms, visual cases and completed comparisons. The run directories
+include the exact input selection, allocation comparison, case traces and raw
+usage.
+
+| Starting model | Sample allocations | Sample metric values | Both verifiers | M3 fallback | Median metered case time | Metered cost |
+|---|---:|---:|---:|---:|---:|---:|
+| Sol | 37/37 | 540/540 | 77/77 | 2/77 | 33.9 s | $6.90 |
+| Astra | 37/37 | 540/540 | 77/77 | 1/77 | 20.6 s | $8.88 |
+
+The Sol-start run escalated 46 cases under the initial disagreement
+classification. Many were restatements of structured success events or
+secondary limits. The scored runner uses exact evidence and a narrower booking
+rule check before reporting a parser disagreement. Sol starts the 500-case run
+because the sample and verifier outcomes were equal, and Astra took one fewer
+fallback at higher cost. Astra is available on that run for a deterministic
+disagreement or an affirmative Luna escalation route. Sol remains the vision
+model. The median metered case time sums model request times for each case.
+
+### Scored M4 run
+
+The root CSV contains 500 scored records in input order. All 500 passed both
+deterministic verifiers, with five Astra escalations and three M3 fallbacks
+(`case_52`, `case_100`, `case_305`). M4 initially inherited an M3 keyword check
+that rejected even in-scope completed comparisons discovered by the agent.
+The verifier now accepts a retrieved comparison after independently checking
+its scope, cutoff, citations and arm results. We retried the 26 affected
+fallbacks and reused the other 474 checkpoints.
+
+Compared with M3, there were zero changes to allocations, unallocated budgets
+or numeric decision metrics. Comparisons changed in 114 cases, including 88
+proposals. Creative recommendations changed in 66 cases, evidence references in
+445 and rationales in 497. Three quoted inputs matched visible source text in
+the scored run. The audit identified zero newly resolvable test quotes, and
+the 119 originally unpriced proposals remain flagged.
+
+Ten differences were spot-checked against the frozen rows and scored traces.
+
+| Case | Reviewed change |
+|---|---|
+| 71 | Kept the 33.011–34.610 video reference and added a caption-only contrast between everyday workouts and 5K training. |
+| 82 | Cited the starter-repository copy and changed the test to the order of the demo preview and passing test result. |
+| 86 | Added the delivered opening segment and specified a test naming the two featured flavors in the caption. |
+| 126 | Cited the exact starter-workflow caption and constrained the proposed change to caption wording. |
+| 127 | Retained the video opening reference and proposed clarifying the four-phone check in a follow-up caption. |
+| 143 | Cited the workflow reminder and proposed varying how early it appears. The rationale calls out the missing timeline. |
+| 165 | Proposed moving the passing test result earlier while leaving the exact cut points open. |
+| 192 | Proposed comparing everyday-workout and fit-in-motion captions and kept the recorded 10% return ceiling. |
+| 195 | Proposed isolating the opening flavor shot and disclosed that only the 0 ms frame was observed. |
+| 205 | Added a first-session body-copy suggestion and used its explicitness as the proposed test variable. |
+
+The scored run, including the comparison retries, cost an estimated $15.31.
+API smoke tests, semantic calibration, media precomputation, model benchmarks
+and scored execution totaled $32.47 at the pinned rates. Full usage by model
+and purpose is in `traces/m4-scored/usage.jsonl` and `traces/m4-scored/summary.json`.
+The column deltas and before-and-after examples are in
+`traces/m4-scored/comparison_report.json`. Agent mode is the default and
+`--mode baseline` still runs M3.
