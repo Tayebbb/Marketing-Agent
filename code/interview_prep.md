@@ -1,0 +1,559 @@
+# Campaign Agent Architecture and Interview Prep
+
+Status: architecture recommendation recorded on 2026-12-12. No implementation or official dataset changes were made in this session.
+
+## Executive decision
+
+Use **one orchestration agent with typed tools**, backed by a deterministic evidence and decision engine. Do not use the LLM as the database, calculator, allocator, cutoff filter, or output serializer.
+
+Keep the agent genuinely agentic in the narrow places where judgment is needed:
+
+- Interpret the request and extract constraints that are present only in prose.
+- Interpret authoritative free text in campaign briefs and `ad_limits.reason`.
+- Decide whether a creative, peer, video segment, or completed comparison is relevant.
+- Form a creative hypothesis or future test and explain the decision.
+
+Move the correctness-critical work into deterministic tools:
+
+- Retrieve a complete, cutoff-safe evidence bundle.
+- Select the current effective limits.
+- Calculate primary and secondary metrics.
+- Apply eligibility, capacity, budget, and test-feasibility constraints.
+- Optimize allocations for the requested objective.
+- Generate and validate the exact CSV JSON shape.
+
+Do not add multiple LLM agents for the normal case path. Separate modules are useful; separate conversational agents are not. The problem is too sequential and small for a multi-agent architecture to add reliability, and duplicated agents would make citations, state, token accounting, and retries harder to audit.
+
+## What the actual dataset changes
+
+- 500 scored requests across 30 campaigns.
+- 1,239 case scopes, or about 2.3 scopes per case.
+- 2,155 deliveries, averaging about 1.7 deliveries per scope and only 1.005 deliveries per ad/scope pair.
+- 4,571 outcome reports and 2,193 secondary reports.
+- 98 A/B comparisons across 210 arm/delivery rows.
+- 221 catalog ads: 207 campaign ads and 14 peer ads.
+- 88 unique media files totaling about 23 MB; the complete supplied dataset is about 25 MB.
+- 221 ads reuse a much smaller media corpus, so creative analysis should be cached by unique file/hash.
+- 418 cases optimize cost per outcome, 30 maximize confirmed outcomes, and 52 maximize net value.
+- 490 secondary constraints use `<=`; 10 use `>=`.
+
+This is a small, local, offline batch workload. It does not need a service mesh, distributed database, queueing platform, replicas, or a CDN. A single reproducible Python process with bounded concurrency is enough. The expensive resource is model usage, not SQL or CPU.
+
+## Recommended architecture
+
+```mermaid
+flowchart LR
+    R[Marketing request] --> P[Constraint parser]
+    R --> E[Evidence service]
+    B[Campaign brief] --> E
+    D[(Read-only SQLite)] --> E
+    E --> C[Candidate table and citation set]
+    P --> C
+    C --> O[Deterministic optimizer]
+    C --> A[Optional creative or A/B analysis tool]
+    A --> F[Structured narrative facts]
+    O --> V[Deterministic verifier]
+    F --> V
+    V -->|pass| W[CSV row writer]
+    V -->|failure diagnostics| P
+    V --> EV[Independent evaluator and traces]
+    W --> OUT[output.csv]
+```
+
+### 1. Orchestrator agent
+
+The orchestrator receives one case and must:
+
+1. Read the brief and request.
+2. Call the evidence tool to obtain the complete canonical case bundle.
+3. Produce a strict `ParsedConstraints` object for non-column requirements.
+4. Decide whether it needs creative inspection, completed-comparison interpretation, or a future-test design.
+5. Submit deterministic facts and parsed constraints to the optimizer.
+6. Draft only the human-readable rationale and structured creative/comparison narratives.
+7. Run validation and perform one bounded correction if validation fails.
+
+Mandatory retrieval is not optional. The agent may choose how much optional creative analysis is needed, but it cannot skip the canonical brief, scopes, limits, deliveries, outcomes, and secondary reports.
+
+### 2. Evidence retrieval layer
+
+Build one immutable `EvidenceBundle` per `case_id`. It should contain:
+
+- Request and campaign brief.
+- Only the case's `case_id`-matched scopes.
+- Eligible and ineligible scopes, because explanations may need to distinguish them.
+- Current ad limits and superseded limits available before the cutoff.
+- Campaign deliveries and ads; peer ads are benchmark candidates, never fundable candidates.
+- Outcome rows for the right delivery and exact `success_event`.
+- Secondary rows for the exact requested metric.
+- Completed A/B arm assignments.
+- Relevant video segment reports and ad creative references.
+- A source manifest mapping every fact to `source_id`.
+
+The evidence tool should expose typed objects, not unrestricted SQL or text. This prevents the agent from bypassing cutoff logic and inventing joins.
+
+### 3. Cutoff and report-state rules
+
+Use `as_of` as the inclusive evidence cutoff.
+
+- A row is visible only when `reported_on <= as_of`.
+- For a report or limit, a later `effective_on`, `reported_on`, or `settles_on` cannot influence the current allocation.
+- For repeated ad limits, select the latest visible record for the same ad/scope with `effective_on <= as_of`; do not use the smallest cap or the first row.
+- A performance row with `settles_on IS NULL` is settled at publication.
+- A performance row with `settles_on > as_of` is pending.
+- A missing numerator, null report, zero denominator, or unusable cohort is `unavailable` or `pending` as appropriate, never a measured zero.
+- A real numerator of zero with a positive denominator is `0`, and is confirmed only when settled.
+
+Outcome rows are unique by logical delivery/event/stage series in this dataset, so do not sum duplicate events across stages. Secondary reports can have two or three revisions for one delivery/metric/window: select the latest visible revision, not the earliest row and not the sum.
+
+### 4. Constraint parsing
+
+The LLM should parse only a narrow schema, for example:
+
+```text
+ParsedConstraints
+- requested_scope_labels / excluded_scope_labels
+- required_platform, placement, language, device, or audience
+- required_ad_ids / excluded_ad_ids
+- min_confirmed_outcomes
+- reserve_for_rollout or reserve_for_test
+- requested_allocation_order
+- per-ad outcome values or incentive costs stated in prose
+- test comparison, arm price, one-time fee, start date, delivery days, reporting days
+- required creative/test/benchmark explanation
+```
+
+Every parsed constraint must cite its source text and target field. If the LLM cannot represent a request requirement in the schema, the case must fail explicitly instead of silently dropping it.
+
+`ad_limits.reason` must be parsed as well as the request. It contains authoritative details such as:
+
+- zero-spend creative blocks,
+- signed versus provisional caps,
+- per-arm media minimums,
+- one-time experiment setup fees,
+- recipient/sample capacity,
+- daily assignment capacity,
+- delivery and review timing.
+
+This is the largest reason a purely SQL optimizer is insufficient.
+
+### 5. Candidate construction
+
+Only campaign ads in an eligible case scope are fundable. Peer ads can support a benchmark or creative hypothesis but cannot receive allocation.
+
+For each candidate `(ad_id, scope_id)`:
+
+1. Aggregate only compatible deliveries for the same ad and scope.
+2. Use the exact qualifying outcome row for `success_event` and the final stage.
+3. Aggregate spend and confirmed qualifying outcomes.
+4. Recompute the secondary metric from numerator and denominator counts, never average percentages.
+5. Attach the current scope cap and current visible ad-limit cap.
+6. Attach outcome-value and incentive-cost terms if applicable.
+7. Mark evidence status: confirmed, pending, partial_window, unavailable, or projected.
+
+No-funding rules:
+
+- Unknown or ineligible scope.
+- Peer or historical scope with `case_id IS NULL`.
+- Current effective cap is zero.
+- Required secondary result is pending or unavailable.
+- Confirmed secondary result fails the client's operator and limit.
+- No usable confirmed qualifying outcome evidence when the request requires a proven candidate.
+- Parsed request-specific proof threshold is not met.
+
+Pending evidence may be shown in the explanation as a what-if, but it must not be treated as approved evidence for today's allocation.
+
+### 6. Deterministic budget optimization
+
+Represent each candidate with:
+
+- request-level budget `B`,
+- scope capacity `S_j`,
+- ad/scope cap `L_ij`,
+- optional remaining unit capacity,
+- historical spend `spend_i`,
+- confirmed outcomes `outcomes_i`,
+- confirmed secondary rate and hard pass/fail,
+- objective-specific yield.
+
+The optimization is a small continuous linear allocation problem:
+
+```text
+maximize objective(x_i)
+subject to:
+    sum_i x_i <= B
+    sum_(i in scope j) x_i <= S_j
+    x_i <= L_ij
+    x_i / cpo_i <= remaining_unit_capacity_i, where applicable
+    x_i >= 0
+```
+
+For `cost_per_outcome`:
+
+```text
+cpo_i = historical_spend_i / confirmed_outcomes_i
+incremental expected outcomes from x_i = x_i / cpo_i
+```
+
+Maximize expected confirmed outcomes, equivalently allocate from the best eligible outcome throughput subject to all shared caps. A naive global sort is insufficient if scope caps and ad caps couple candidates; implement a deterministic LP/greedy-with-reconciliation that satisfies the coupled constraints.
+
+For `max_confirmed_outcomes`, use the same confirmed-outcome throughput unless the request explicitly defines a fixed booking block. The output metric name remains `max_confirmed_outcomes`.
+
+For `net_value`:
+
+```text
+observed_net_i = outcome_value_i * confirmed_outcomes_i - incentive_i * confirmed_outcomes_i - spend_i
+net_yield_per_dollar_i = observed_net_i / spend_i
+rollout_objective = sum_i x_i * net_yield_per_dollar_i
+```
+
+Use signed per-ad value terms from the request or authoritative brief, including whether returns and offer credits are already included. Do not invent values.
+
+Tie-breaking must be documented and stable: better secondary cushion, then more settled evidence, then larger denominator, then lexical ad/scope ID. A deterministic tie-break matters for reproducibility, not just optimizer correctness.
+
+After optimization, reconcile exactly:
+
+```text
+sum(allocation_usd) + unallocated_budget_usd = request.budget_usd
+```
+
+Leave unsupported budget unallocated. Do not make a weak allocation just to consume the budget.
+
+## Historical uncertainty
+
+Do not pretend historical point estimates are future guarantees.
+
+- Always preserve spend, outcome count, secondary numerator, secondary denominator, and report dates.
+- Rank candidates by point throughput because the challenge asks for a decision from historical evidence.
+- Use denominator size and secondary cushion as risk-aware tie-breakers, not as an undocumented change to the client's stated limit.
+- If the request asks for sensitivity, compute exact scenarios such as “one additional return” from the raw counts.
+- Show confidence or uncertainty only when requested or when it materially changes the recommendation.
+- Do not silently substitute a Bayesian/winsorized estimate for the observed metric; it can disagree with the published output and evaluator.
+
+A useful optional internal risk field is a Wilson interval for secondary rates and a small-sample flag. It may influence an explanation or test recommendation, but a candidate must still be judged against the explicit stated limit unless the request asks for a conservative rule.
+
+## Creative and vision analysis
+
+Use a tool-gated vision path, not a full-video call for every case.
+
+Run vision only when the question requires a visual detail that is absent from `ad_copy`, `cta`, A/B metadata, or video segment metrics. Cache the result by media path/hash.
+
+For video:
+
+1. Read segment reports first.
+2. Select timestamps around the requested scene, the strongest CTA-click segment, a sharp playback drop, and a representative ending frame.
+3. Extract a small frame strip rather than transmitting the whole video.
+4. Return exact timestamps and visual observations as structured facts.
+5. Cite the frame/time or `segment_report_id` that supports the recommendation.
+
+For stills and carousels, inspect the specific referenced asset and split multiline `media_path` values correctly. For text-only changes, use `ad_copy` and `cta`; do not spend a vision call.
+
+Do not use peer creative or peer performance as a direct equivalent. The peer can suggest an angle, but it is only a benchmark when outcome definition, audience, placement, offer, and measurement window are comparable.
+
+## A/B comparisons and future tests
+
+### Completed comparisons
+
+For each arm:
+
+- Aggregate all assigned deliveries only when the audience, placement, offer, and measurement window are compatible.
+- Recompute primary and secondary results from raw rows.
+- Report the changed element separately from the full-ad result.
+- Credit a specific creative element only if it was isolated by the design.
+- Mark pending arms honestly.
+- Use `reported_on` and `settles_on` to determine whether the comparison is usable at the cutoff.
+
+### Proposed tests
+
+Every proposal should include:
+
+- Arm A and Arm B.
+- Exactly what varies.
+- Explicit held-fixed dimensions.
+- A decision rule on both primary and secondary metrics.
+- Cost of both arms plus one-time fees.
+- Current rollout balance available for the test.
+- `fits_budget` based on that balance.
+- `fits_deadline` only when a result date is requested and report timing is supplied.
+
+The proposed test cost is a feasibility check. It does not reduce `unallocated_budget_usd`, because that field is based on rollout allocations alone.
+
+## Ambiguity, insufficient evidence, and edge-case policy
+
+The first architecture draft listed edge cases but did not define what the agent should do when the request is unclear or the evidence is weak. This section fills that gap. It is a decision policy, not an extra agent.
+
+### Principle: degrade toward a conservative answer that matches the contract
+
+The system never asks the client a clarifying question at run time. The batch has no human in the loop. When direction or evidence is insufficient, the agent:
+
+1. Uses the structured request fields as the default policy: `objective`, secondary metric, operator, limit, `budget_usd`, and `as_of`.
+2. Applies only constraints it can cite from a source.
+3. Allocates only to candidates the evidence supports.
+4. Leaves the rest of the budget in `unallocated_budget_usd`.
+5. Reports missing values as `null`, `pending`, or `unavailable`, never as an invented `0`.
+6. States the assumption or missing evidence in `rationale` and, when useful, proposes a test that would resolve it.
+
+Abstaining from part of the budget is a valid answer. A plausible but unsupported allocation is not.
+
+### Constraint precedence when instructions conflict or are vague
+
+| Rank | Source | Example | Can it be overridden? |
+|---:|---|---|---|
+| 1 | Data-contract facts | Ineligible scope, peer ad, cutoff, settled status | No |
+| 2 | Effective signed or revised limits at `as_of` | Signed cap, zero-spend creative block, setup fee | Only by a later effective record |
+| 3 | Structured request fields | Objective, secondary limit, budget | No |
+| 4 | Explicit prose constraints in the question | “Keep at least $30 in reserve,” “exclude Stories” | Only if they conflict with ranks 1–3 |
+| 5 | Brief guidance | Brand tone, preferred placements | Yes, by ranks 1–4 |
+| 6 | Soft preferences and inference | “Lean toward video” | Yes; trace when used |
+
+If prose conflicts with a structured field, follow the structured field and explain the conflict. If two prose constraints conflict, choose the more restrictive feasible interpretation and record the choice.
+
+### Parser rules for unclear direction
+
+The LLM constraint parser returns a closed schema. It does not return free-form instructions. Each extracted constraint must include:
+
+- `type` from an allowed enum
+- normalized value or scope
+- exact `source_span` from the question, brief, or limit note
+- `confidence`: `explicit`, `implied`, or `unsupported`
+
+Only `explicit` constraints become hard optimizer constraints. An `implied` constraint may affect ordering or the narrative only if a deterministic check confirms it is consistent with the evidence. Discard `unsupported` items and record them in the trace. If the parser cannot map a request phrase to the schema, it records that phrase under `unresolved_phrases`. The evaluator then reviews whether the omission changed the decision.
+
+If the question names a scope, ad, or creative ID that does not exist for the case, do not substitute a similar item. Mark it unresolved, decide from the remaining valid candidates, and explain the issue.
+
+### Evidence-state taxonomy
+
+Before optimization, the system labels every candidate metric:
+
+| State | Meaning | Output value | Allocation effect |
+|---|---|---|---|
+| `confirmed` | Settled and visible at `as_of`, with a nonzero denominator when one is required | Exact value | Eligible to rank |
+| `pending` | Reported, but `settles_on > as_of` or the latest revision is pending | `null` plus status `pending` | No allocation from a metric that is still pending |
+| `unavailable` | Missing report, null numerator, or zero denominator | `null` plus status `unavailable` | No allocation when a required metric is missing |
+| `zero_outcome` | Spend is greater than 0 and confirmed outcomes equal 0 | CPO `null` and `unavailable`, with outcomes `0` | No allocation for CPO or max-outcome objectives |
+| `fails_limit` | Confirmed secondary metric violates the limit | Exact value, `meets_limit:false` | Excluded |
+| `ineligible` | Not eligible for this case, blocked, or capped at zero | Omit, or report only if it explains the decision | Excluded |
+| `low_sample` | Confirmed but based on a small denominator | Exact value plus caveat | Allowed only by the explicit rule; a test may be proposed |
+
+`meets_limit` is `null` whenever the secondary metric is pending or unavailable. Do not treat unknown secondary evidence as passing.
+
+### Insufficient-evidence decision table
+
+| Situation | Decision |
+|---|---|
+| No eligible candidate with settled primary and secondary evidence | Allocate `$0`, set `unallocated_budget_usd = budget_usd`, report statuses, and propose a test if one is useful and affordable |
+| Some candidates are supported | Fund only supported candidates up to their caps and leave the rest unallocated |
+| Every supported candidate fails the secondary limit | Allocate `$0`. Do not loosen the client's limit |
+| All effective caps are zero | Allocate `$0` and cite the limit records |
+| Pending evidence could reverse the ranking | Decide on settled evidence only, then name the pending report and its settle date in the rationale |
+| CPO is undefined because outcomes are zero | Use `null` or `unavailable` for CPO. Do not use infinity or `spend/0` |
+| Net value is negative for every candidate | For `net_value`, allocate `$0` because more spend lowers the objective |
+| Only peer evidence exists | Use it only as a benchmark or idea source. Never fund a peer ad or treat peer results as campaign evidence |
+| Only impressions, clicks, or segment engagement exist | These can support a creative hypothesis, but they cannot replace confirmed outcomes for allocation |
+| Media is missing, the path is malformed, or vision fails | Fall back to `ad_copy`, CTA, and metadata. Do not make claims about unseen visuals. Mark the creative recommendation as text-based |
+| Test cost exceeds remaining rollout balance | Report `fits_budget:false`. Do not reduce rollout spend unless the question explicitly requests a test |
+| Test cannot settle before the requested date | Report `fits_deadline:false` with sample size and timing used |
+| Exact ties remain after deterministic tie-breaks | Use lexical ID ordering for reproducibility and disclose the tie |
+
+### Low samples and uncertainty
+
+Insufficient evidence includes weak evidence, not just missing evidence. The policy is:
+
+- Keep the client's limit test exact on observed values.
+- Show a `low_sample` caveat when a denominator is small or a single event would change `meets_limit`. Calculate that one-event check from raw counts.
+- Do not change the ranking metric with an undocumented Bayesian estimate.
+- If one additional event would change the decision, say so and consider proposing a test.
+
+This keeps the result reproducible against the evaluator while still making uncertainty visible.
+
+### Failure handling for models and tools
+
+| Failure | Handling |
+|---|---|
+| Parser returns invalid JSON | Retry once with validation errors. If it fails again, use structured fields only and flag the case |
+| Vision times out | Return the text-only creative path and record the failure in the trace |
+| Verifier still fails after the one allowed correction | Emit a valid conservative row that allocates `$0`, explain the failure, and mark the case for review. Never leave a case ID missing |
+| Model nondeterminism | Use temperature 0, fixed prompts, cached tool results, and deterministic serialization |
+| Rounding drift | Store cents as integers and run the reconciliation identity on integer cents |
+
+The conservative fallback row is a safety net, not a scoring strategy. If the fallback rate is high, the pipeline has a bug to fix before the final run.
+
+### How we verify that the edge-case policy works
+
+- **Coverage report:** Count cases by evidence state, abstention, partial allocation, fallback, and unresolved phrases across all 500 rows. A spike in any bucket points to a bug or policy problem.
+- **Worked samples:** Every sample output must reproduce its allocation, statuses, and nulls.
+- **Adversarial fixtures:** Add small synthetic tests for:
+  - zero denominators
+  - pending-only evidence
+  - all limits failing
+  - zero caps
+  - signed-limit revisions after `as_of`
+  - conflicting prose
+  - missing media
+  - nonexistent IDs
+  - negative net value
+  - ties
+  - tests that do not fit the budget
+- **Evaluator checks:** The independent evaluator recomputes each evidence state from raw rows. It fails a case if:
+  - a `pending` or `unavailable` candidate receives money
+  - an unknown limit is reported as `meets_limit:true`
+  - the row contains an invented value
+
+Synthetic fixtures belong in test code. They must never be written into the official `dataset/`.
+
+### Interview answer
+
+> “When the request was ambiguous, the agent did not guess. Structured fields set the default. The LLM could add only constraints it cited, and a precedence order resolved conflicts. When evidence was missing, pending, or weak, the evidence-state labels made that explicit. The optimizer funded only supported candidates and left the rest unallocated. The output used `null`, `pending`, and `unavailable` instead of fake zeros, and the evaluator checked that no unsupported candidate received money.”
+
+## Verification: replace “a second LLM pass for everything”
+
+Use layered verification instead of a general second LLM call:
+
+1. **Schema verifier:** CSV columns, case coverage, JSON parseability, types, `null` versus `0`, and required object fields.
+2. **Evidence verifier:** cutoff, source IDs, source-to-case relevance, exact scope/ad/delivery joins.
+3. **Metric verifier:** independently recomputes CPO, outcome count, rates, status, and `meets_limit`.
+4. **Constraint verifier:** eligibility, effective caps, request-specific constraints, budget reconciliation, test cost/deadline.
+5. **Semantic verifier:** only for rows with creative/comparison claims, comparing the generated statement with structured evidence and citations.
+
+On a failure, give the orchestrator specific machine-readable diagnostics and allow one correction attempt. If it still fails, emit an explicit per-case failure for investigation; do not shape an invalid row into apparent success.
+
+A second unrestricted LLM pass is usually not worth it: it doubles model cost, can repeat the same mistaken premise, and is not independent of the prompt context. Use a small model as a selective semantic shadow reviewer only for ambiguous creative/A/B output or for final sample/evaluation checks.
+
+## Independent evaluator
+
+The evaluator must read the raw dataset, output rows, and production trace independently. It must not trust planner-produced metrics, and it should not import the optimizer's calculation helpers.
+
+At minimum, each case verdict should cover:
+
+- Evidence relevance and complete retrieval.
+- `as_of` compliance.
+- Primary and secondary calculations.
+- Eligibility, ad source, scope, and effective-limit compliance.
+- Budget and capacity reconciliation.
+- Completed comparison pooling and causal claim.
+- Future-test design, cost, and timing.
+- Creative claim and cited timestamp/image/copy.
+- Peer-use comparability.
+- Output schema and rationale consistency.
+
+Deterministic checks should dominate. A separate evaluator-model call is optional for the soft semantic portion only, and its inputs should be the raw evidence plus the output claim—not the planner's hidden chain of thought.
+
+## Tracing, caching, cost, and runtime
+
+Trace one compact structured record per case:
+
+- Request hash, `case_id`, cutoff.
+- Tool calls and returned source IDs.
+- Parsed constraint object and its textual anchors.
+- Candidate table used by the optimizer.
+- Final allocation and verification result.
+- Model provider/name, calls, input/output tokens, and estimated cost.
+- Creative-cache hits and vision frames used.
+- Retry diagnostics.
+
+Cache:
+
+- SQLite evidence by immutable query key including `case_id` and `as_of`.
+- Ad and brief text by stable source ID.
+- Parsed creative/media results by content hash.
+- Completed comparison calculations by comparison ID plus cutoff.
+
+Do not cache final plans across requests: budgets, scope caps, as-of dates, limits, and prose constraints differ.
+
+Expected baseline is one orchestration/constraint call per request plus optional semantic calls. At 500 requests, the most important cost control is caching creative interpretations and avoiding a second full LLM pass. Bounded parallelism around independent model calls is sufficient; no persistent queue is needed.
+
+## Why this is more reliable than an all-LLM or multi-agent design
+
+| Alternative | Benefit | Failure mode | Decision |
+|---|---|---|---|
+| All-LLM planning and allocation | Highly flexible | Numeric drift, cutoff leakage, invalid JSON, inconsistent caps, high token cost | Reject |
+| Fully deterministic rules and templates | Cheapest and most reproducible | Weak on prose-only constraints, creative hypotheses, and test design | Use as the verified baseline inside the hybrid |
+| One orchestration agent with typed tools | Agentic choice with enforceable correctness | Requires a strong structured interface and verifier | Recommended |
+| Specialized retrieval/creative/optimizer agents | Apparent modularity | Shared-state ambiguity, duplicate calls, conflicting evidence, more traces and cost | Reject as separate agents; keep them as tools |
+| LLM verifier for every row | May catch prose inconsistency | Expensive and correlated with the planner; can bless the same error | Use selectively |
+| Full video sent to a vision model | Simple integration | Repeated cost and noisy interpretation | Extract targeted frames only |
+
+## System-design diagnostic
+
+**Current proposal score: 3/10.**
+
+Passing rows as originally described: explicit high-level requirements and a cache concept. Failing rows and the required fixes are:
+
+- **QPS and storage estimate:** use the measured 500-case, 25 MB batch and bounded model-call estimate.
+- **Component redundancy:** add idempotent reruns, per-case checkpoints, and atomic writes rather than production replicas.
+- **Database scaling strategy:** use immutable read-only SQLite/preloaded indexes because the corpus fits in memory; no sharding is justified.
+- **Async paths:** use a bounded local worker pool for independent model/media calls, not a distributed queue.
+- **Monitoring and alerting:** retain per-case traces, verification failures, token/cost totals, and deterministic integrity checks.
+- **Deployment strategy:** pin dependencies, set a deterministic seed, document one full-run command, and make reruns idempotent.
+
+**Recommended challenge-adapted score: 8/10.** The design should deliberately omit active redundancy and distributed queues; adding them would increase failure modes without improving this 500-case offline run. The remaining risk is semantic grading quality, which is why selective LLM evaluation and worked-sample regression are still needed.
+
+## Interview-ready summary
+
+The key tradeoff is **agentic interpretation without delegated authority over deterministic facts**. The agent chooses tools and interprets ambiguity; typed tools own evidence, arithmetic, constraints, optimization, and serialization.
+
+The difficult parts are not model size or distributed scale:
+
+1. Preventing future evidence leakage.
+2. Distinguishing pending, unavailable, zero, partial, and projected values.
+3. Selecting the current effective limit from multiple dated records.
+4. Reading custom constraints from free-text request and limit notes.
+5. Pooling only compatible deliveries and A/B arms.
+6. Applying coupled scope/ad capacities.
+7. Separating rollout allocation from proposed test affordability.
+8. Producing precise citations and creative references.
+9. Independently evaluating the final plan rather than trusting the planner.
+
+The simplest effective architecture is one agent plus deterministic tools, not several agents. Add LLM complexity only where raw text, creative interpretation, or causal explanation requires it.
+
+## Finalized implementation decisions (2026-12-12, lead-architect turn)
+
+The binding plan is in `code/IMPLEMENTATION_PLAN.md`. This section records why we made each decision.
+
+### Validation before planning
+- A throwaway probe outside the repository reproduced **37 of 37 sample allocations** with these rules:
+  - Use local evidence for each scope.
+  - Use the latest report visible on or before `as_of`.
+  - Use the latest effective ad limit and exclude "not current" notes.
+  - Set each pair cap to `min(scope cap, ad limit)`.
+  - Rank pairs greedily by objective score per dollar.
+  - Share remaining room across ads in the same scope.
+- Spillover inside a scope was the key fix. Cases 16 and 26 fund a second ad when the first ad's limit leaves room in the scope.
+- Placeholder and paid-click `measurement_definition` rows all have `stage = funnel`. The `stage = outcome` filter already excludes them, so we do not need text-based exclusion rules.
+- In the samples, proposed-test cost is `2 × media per arm + setup`. The amount available for the test is the unallocated budget. Cases 636 and 637 give `$50` versus `$60` and `$30`.
+- `remaining_capacity` is non-null in only 18 rows. Seventeen of them are `0`, which means a `$0` cap. The other row is case_01, and its dollar cap matches the sample.
+
+### How we avoid mathematically correct but commercially useless allocations
+- **Unallocated budget is a valid result.** We never spend just to use the budget. The rationale explains what would unlock the money.
+- **Minimum evidence rules are hard filters.** For example, "Require at least N confirmed outcomes" blocks pairs that do not meet the minimum.
+- **Net value requires real unit economics.** If no value is available from the request, a per-ad override or signed finance terms, the status is `unavailable` and we fund nothing. We never guess.
+- **Structural directives switch the allocator to exact modes.** These include at most N allocations, full-budget alternatives and indivisible blocks. In those modes the allocator enumerates subsets (`n <= 12`), so it cannot return a fractional booking that the client cannot buy.
+- **We do not diversify unless the client asks.** It is not part of the samples, and it would make the results nondeterministic.
+
+### Capacity model
+- A pair cap and a shared counter for each scope are both reduced when money is allocated.
+- A null scope cap means there is no scope cap. Each case is flagged `uncapped_scope` in its trace. There are 80 eligible scopes in this state, but none appear in the samples. This is a known risk that we will mention in the interview.
+
+### Constraint extraction
+- We use deterministic templates first because the question text is heavily templated. There are 652 normalized templates, and 190 rule-like families account for 623 occurrences.
+- A coverage report lists unmatched rule-like sentences, so we can measure parser gaps instead of guessing.
+- The LLM fallback can only return enum-typed constraints with a verbatim span. A constraint is rejected if:
+  - the span is not in the source
+  - its numbers are not in the span
+  - its IDs are not in the case
+
+### Interaction model
+- The allocator is the only component that writes amounts.
+- The deterministic verifier runs on every case at no LLM cost. If it fails, the agent gets one repair turn. If that also fails, the result falls back to a conservative `$0` plan with a review flag.
+- The evaluator recomputes from raw SQL and never imports agent logic. This way, a shared bug cannot make the evaluator approve the agent's output.
+
+### Baseline-first schedule
+- **M0+M1:** build a deterministic, no-LLM baseline that produces all 500 rows and matches 37 of 37 sample allocations within about five hours.
+- **After M3:** freeze the deterministic CSV as the fallback submission. LLM features can replace it only if they pass the same regression checks.
+
+### Interview answer: "Why is your agent still agentic if the numbers are deterministic?"
+The LLM decides how to interpret the request. It reads unusual constraints, decides which comparisons and creatives matter and writes creative and test recommendations. It does not do arithmetic. That arithmetic was validated against all 37 worked samples, so if an LLM changed it, the most likely result would be lost accuracy.
+### Sync update (2026-12-12T20:31): assumptions and allocator proof obligations
+- **The null-scope-cap assumption (A1) has a bigger impact than the samples suggested.** It affects 80 eligible scopes across 73 of the 500 scored cases (about 15%). All 80 scopes have deliveries by `as_of`, and 18 of them have no ad limit, so the budget is their only cap. We keep `uncapped` provisionally, but we build an `exclude` policy switch from M1. Every affected case is tagged in its trace, and the M5 evaluator reports A1 exposure under both policies. Interview point: an untested assumption that affects 15% of cases must be visible and reversible rather than buried in code.
+- **When greedy is optimal:** the capacity limits are nested. Each pair has a cap, each scope has room shared by its pairs and the budget covers everything. A scan of all `ad_limits.reason` text found no ad cap shared across scopes. Nested capacity limits like these form a polymatroid, and greedy is optimal for a linear objective over a polymatroid. Max-confirmed-outcomes and net value are linear in spend. CPO follows the sample policy of funding every passing pair by efficiency order, rather than minimizing the blended ratio. Greedy is not optimal for 0/1 blocks or for at-most-N limits. Synthetic tests prove both properties: a 300-instance comparison against brute force must match, and the known failures are marked strict `xfail` until the M2 exact modes are built.
+- **Model choice D1** is deferred until before M4. We will choose based on measured quality, cost, latency and multimodal support on the samples. It does not block M0–M3.
+- **Single transcript:** the canonical `log.txt` is in the shared checkout at `F:\hackerrank-orchestrate-december26-tayebbb`, beside `AGENTS.md`, which is the submission checkout. My worktree entries were copied verbatim into it, with a migration note. The worktree copy was moved out of the repository as a backup, so no second working log remains.
