@@ -50,7 +50,40 @@ def metric_row(request: Request, metric: CandidateMetrics) -> dict:
     if metric.secondary_status == "confirmed":
         row["secondary"]["numerator"] = metric.sec_num
         row["secondary"]["denominator"] = metric.sec_den
+    if bound := metric.secondary_bound:
+        row["secondary"].update(
+            best_case_pct=float(round(bound.best_case_pct, 2)),
+            worst_case_pct=float(round(bound.worst_case_pct, 2)),
+            max_additional_tolerable=bound.max_additional_tolerable,
+        )
     return row
+
+
+def comparison_finding(results: list[dict], isolated_change: bool) -> str:
+    details = []
+    for arm in results:
+        primary = arm["primary"]
+        secondary = arm["secondary"]
+        primary_description = (
+            f"{primary['name']} {primary['value']:g} {primary['unit']}"
+            if primary["status"] == "confirmed" else f"{primary['name']} {primary['status']}"
+        )
+        secondary_description = (
+            f"{secondary['name']} {secondary['value']:g}% ({secondary['numerator']}/"
+            f"{secondary['denominator']}, {'passes' if secondary['meets_limit'] else 'fails'})"
+            if secondary["status"] == "confirmed" else f"{secondary['name']} {secondary['status']}"
+        )
+        count = arm.get("qualifying_outcomes")
+        outcome = f" and {count} qualifying outcomes" if count is not None else ""
+        details.append(
+            f"{arm['arm_id']} spent ${arm['spend_usd']:g}{outcome}. "
+            f"{primary_description}. {secondary_description}."
+        )
+    conclusion = (
+        "The recorded design isolates the stated change."
+        if isolated_change else "The evidence supports a comparison of the complete arms."
+    )
+    return " ".join([*details, conclusion])
 
 
 def output_row(request: Request, plan: Plan) -> tuple:

@@ -103,6 +103,14 @@ class Constraint:
 
 
 @dataclass(frozen=True)
+class SecondaryBound:
+    best_case_pct: Fraction
+    worst_case_pct: Fraction
+    max_additional_tolerable: int | None
+    meets_limit: bool | None
+
+
+@dataclass(frozen=True)
 class CandidateMetrics(CandidateEvidence):
     # USD metrics remain in cents until serialization.
     primary_value: Fraction | int | None
@@ -114,6 +122,7 @@ class CandidateMetrics(CandidateEvidence):
     fundable: bool
     exclusion_reason: str | None
     score: Fraction | None
+    secondary_bound: SecondaryBound | None = None
 
 
 @dataclass(frozen=True)

@@ -22,7 +22,9 @@ class EvidenceStore:
     def __init__(self, db: Database):
         self.directory = db.directory
         self.scopes = group_rows(db.rows("case_scopes"), "case_id")
-        self.deliveries = group_rows(db.rows("delivery_report"), "scope_id")
+        deliveries = db.rows("delivery_report")
+        self.deliveries = group_rows(deliveries, "scope_id")
+        self.delivery_by_id = {row["delivery_id"]: row for row in deliveries}
         self.ads = {row["ad_id"]: row for row in db.rows("ads")}
         outcome_rows = db.rows("outcome_reports")
         self.outcomes = group_rows(
@@ -33,6 +35,8 @@ class EvidenceStore:
         )
         self.secondary = group_rows(db.rows("secondary_reports"), "delivery_id", "metric")
         self.limits = group_rows(db.rows("ad_limits"), "scope_id", "ad_id")
+        self.comparisons = group_rows(db.rows("ab_tests"), "comparison_id")
+        self.segments = group_rows(db.rows("video_segment_metrics"), "delivery_id")
 
 
 @dataclass

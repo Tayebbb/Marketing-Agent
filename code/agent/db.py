@@ -49,7 +49,7 @@ class Database:
     def rows(self, table: str) -> list[sqlite3.Row]:
         if table not in {
             "case_scopes", "delivery_report", "ads",
-            "outcome_reports", "secondary_reports", "ad_limits",
+            "outcome_reports", "secondary_reports", "ad_limits", "ab_tests", "video_segment_metrics",
         }:
             raise ValueError(f"Unknown evidence table {table!r}")
         uri = (self.directory / f"{table}.sqlite").resolve().as_uri()

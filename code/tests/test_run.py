@@ -138,6 +138,13 @@ def test_500_case_run_csv_traces_and_properties(tmp_path, monkeypatch, evidence_
         for row in db.rows("ad_limits")
     })
     raw_dates.update({row["delivery_id"]: row["delivery_date"] for row in db.rows("delivery_report")})
+    raw_dates.update({row["segment_report_id"]: row["reported_on"]
+                      for row in db.rows("video_segment_metrics")})
+    raw_dates.update({row["ad_id"]: "0001-01-01" for row in db.rows("ads")})
+    for assignment in db.rows("ab_tests"):
+        key = assignment["comparison_id"]
+        publication = assignment["reported_on"]
+        raw_dates[key] = min(raw_dates.get(key, publication), publication)
     null_cases = 0
     tie_count = 0
     for row in rows:
@@ -151,7 +158,7 @@ def test_500_case_run_csv_traces_and_properties(tmp_path, monkeypatch, evidence_
                 assert isinstance(array, list) and all(isinstance(item, dict) for item in array)
                 assert json.dumps(array, ensure_ascii=False, separators=(",", ":")) == cell
                 arrays[key] = array
-        assert arrays["comparisons_json"] == arrays["creative_recommendations_json"] == []
+        assert all(item["status"] in {"analyzed", "proposed"} for item in arrays["comparisons_json"])
         assert row["rationale"].strip()
 
         trace_path = trace_root / "full" / f"{request.case_id}.json"
@@ -166,6 +173,10 @@ def test_500_case_run_csv_traces_and_properties(tmp_path, monkeypatch, evidence_
         assert request.case_id in refs
         for source in refs - {request.case_id} - scopes.keys():
             assert raw_dates[source] <= cutoff, (request.case_id, source)
+        assert all({item["source_id"], item["ad_variant_id"]} <= refs
+                   for item in arrays["creative_recommendations_json"])
+        assert all(item["comparison_id"] in refs for item in arrays["comparisons_json"]
+                   if item["status"] == "analyzed")
 
         metrics = arrays["decision_metrics_json"]
         pairs = [(item["scope"]["scope_id"], item["ad_variant_id"]) for item in metrics]
@@ -178,7 +189,7 @@ def test_500_case_run_csv_traces_and_properties(tmp_path, monkeypatch, evidence_
                     assert type(metric["value"]) in (int, float)
                 else:
                     assert metric["value"] is None
-                    if kind == "secondary":
+                    if kind == "secondary" and "worst_case_pct" not in metric:
                         assert metric["meets_limit"] is None
 
         by_scope = Counter()

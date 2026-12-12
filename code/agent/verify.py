@@ -44,7 +44,8 @@ def verify_plan(
         if ad is None or ad["ad_source"] != "campaign" or ad["campaign_id"] != request.campaign_id:
             errors.append(f"Allocation uses a non-campaign ad {key}")
         if metric is None or not (
-            metric.fundable and metric.primary_status == metric.secondary_status == "confirmed"
+            metric.fundable and metric.primary_status == "confirmed"
+            and (metric.secondary_status == "confirmed" or metric.secondary_bound is not None)
             and metric.meets_limit is True and metric.outcomes and metric.outcomes > 0
             and metric.score is not None and metric.score > 0
         ):
@@ -103,5 +104,8 @@ def check_metric_schema(request: Request, plan: Plan, errors: list[str]) -> None
             if (type(metric.sec_num) is not int or type(metric.sec_den) is not int
                     or not 0 <= metric.sec_num <= metric.sec_den or metric.sec_den == 0):
                 errors.append(f"Confirmed secondary counts are invalid for {tag}")
+        elif metric.secondary_status == "pending" and metric.secondary_bound is not None:
+            if metric.secondary_rate_pct is not None or metric.meets_limit is not metric.secondary_bound.meets_limit:
+                errors.append(f"Invalid bounded pending result for {tag}")
         elif metric.secondary_rate_pct is not None or metric.meets_limit is not None:
             errors.append(f"Unsettled secondary fields must be null for {tag}")

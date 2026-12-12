@@ -83,6 +83,6 @@ def test_rejects_minimum_outcome_violation(samples, evidence_store):
 def test_comparison_arrays_may_be_populated_after_m2(samples, evidence_store):
     request = samples["case_01"]
     plan, _ = build_plan(request, evidence_store)
-    later_plan = replace(plan, comparisons=[{"status": "proposed"}], creative_recs=[{"element": "copy"}])
-    assert not verify_independent(request, later_plan, config.DATASET, milestone=2).ok
-    assert verify_independent(request, later_plan, config.DATASET, milestone=3).ok
+    assert plan.comparisons and plan.creative_recs
+    assert not verify_independent(request, plan, config.DATASET, milestone=2).ok
+    assert verify_independent(request, plan, config.DATASET, milestone=3).ok

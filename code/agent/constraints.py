@@ -112,13 +112,21 @@ def parse_question(request: Request) -> list[Constraint]:
             if targets:
                 emit(Kind.SHARED_SPEND_CAP, ad_ids=re.findall(r"\bad_\d+\b", targets[1]),
                      effective_on=cap[1], amount_cents=money(cap[2]))
-        if re.search(r"\brequire the Spanish variant.s worst-case rate\b", sentence, re.I):
-            cohort = re.search(r"a fixed (\d+)-checkout cohort: (\d+) have been adjudicated",
-                               request.question, re.I)
-            misroutes = re.search(r"audit handoff records (\d+) misroute", request.question, re.I)
-            if cohort and misroutes:
-                emit(Kind.SECONDARY_BOUND, metric="live_mode_misrouting_rate", language="Spanish",
-                     denominator=int(cohort[1]), adjudicated=int(cohort[2]), numerator=int(misroutes[1]))
+        if re.search(r"\bworst[- ]case rate\b", sentence, re.I):
+            cohort = re.search(
+                rf"fixed {NUMBER}-[\w-]+ cohort:\s*{NUMBER} (?:have been|are) adjudicated "
+                rf"and {NUMBER} (?:is|are) unresolved", request.question, re.I,
+            )
+            known = re.search(rf"(?:audit handoff records|known count is) {NUMBER}", request.question, re.I)
+            premise = re.search(
+                r"each unresolved(?: [\w-]+)? can add at most one\b", request.question, re.I,
+            )
+            if cohort and known and premise:
+                denominator, adjudicated, unresolved = map(number, cohort.groups())
+                numerator = number(known[1])
+                if denominator > 0 and 0 <= numerator <= adjudicated and adjudicated + unresolved == denominator:
+                    emit(Kind.SECONDARY_BOUND, metric=request.secondary_metric, denominator=denominator,
+                         adjudicated=adjudicated, unresolved=unresolved, numerator=numerator)
     if portfolio := parse_fixed_portfolio(request):
         result.append(portfolio)
     return result

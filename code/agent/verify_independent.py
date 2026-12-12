@@ -3,6 +3,7 @@
 import sqlite3
 from collections import Counter, defaultdict
 from contextlib import closing
+from datetime import date, timedelta
 from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
@@ -10,10 +11,14 @@ from itertools import product
 from pathlib import Path
 
 from .constraints import parse_limit_note, parse_question
+from .config import CURRENT_MILESTONE
 from .models import ConstraintKind as Kind
-from .models import Plan, Request, VerifyResult
+from .models import Plan, Request, SecondaryBound, VerifyResult
+from .serialize import comparison_finding, usd
+from .proposal_terms import ANALYSIS, CREATIVE_ASK, PROPOSAL, ZERO_FOLLOWUP, deciding_pending, parse_test_terms
 
-TABLES = ("case_scopes", "ads", "delivery_report", "outcome_reports", "secondary_reports", "ad_limits")
+TABLES = ("case_scopes", "ads", "delivery_report", "outcome_reports", "secondary_reports", "ad_limits",
+          "ab_tests", "video_segment_metrics")
 
 # Correlated report picks use the delivery-and-event indexes and avoid multiplying spend
 # when a delivery has several revisions.
@@ -44,6 +49,26 @@ LEFT JOIN secondary_reports.secondary_reports r ON r.report_id = (
 WHERE s.case_id = :case AND s.eligible = 1 AND d.delivery_date <= :cutoff
   AND a.ad_source = 'campaign' AND a.campaign_id = :campaign
 ORDER BY d.scope_id, d.ad_id, d.delivery_id
+"""
+ARM_SQL = DELIVERY_SQL.split("\nWHERE s.case_id", 1)[0] + """
+JOIN ab_tests.ab_tests trial ON trial.delivery_id = d.delivery_id
+WHERE trial.comparison_id = :comparison AND trial.arm_id = :arm
+  AND trial.reported_on <= :cutoff AND d.delivery_date <= :cutoff
+ORDER BY d.delivery_id
+"""
+APPROVED_NOTE = """
+    AND lower(l.reason) NOT LIKE '%not approved for the current booking%'
+    AND lower(l.reason) NOT LIKE 'next-cycle%'
+    AND lower(l.reason) NOT LIKE 'next cycle%'
+    AND lower(l.reason) NOT LIKE 'next release%'
+    AND lower(l.reason) NOT LIKE 'next allocation window%'
+    AND lower(l.reason) NOT LIKE 'next booking proposal%'
+    AND lower(l.reason) NOT LIKE 'next roster refresh%'
+    AND lower(l.reason) NOT LIKE 'the next flight%'
+    AND lower(l.reason) NOT LIKE 'the next review%'
+    AND lower(l.reason) NOT LIKE 'the next week%'
+    AND lower(l.reason) NOT LIKE 'preliminary %superseded by the signed%'
+    AND lower(l.reason) NOT LIKE '%the signed quote supersedes it%'
 """
 
 
@@ -81,22 +106,11 @@ def read_snapshot(connection: sqlite3.Connection, request: Request) -> tuple[dic
     }
     limits = {}
     for row in connection.execute(
-        """
+        f"""
         SELECT l.* FROM ad_limits.ad_limits l JOIN case_scopes.case_scopes s USING (scope_id)
         WHERE s.case_id = :case AND s.eligible = 1
           AND l.effective_on <= :cutoff AND l.reported_on <= :cutoff
-          AND lower(l.reason) NOT LIKE '%not approved for the current booking%'
-          AND lower(l.reason) NOT LIKE 'next-cycle%'
-          AND lower(l.reason) NOT LIKE 'next cycle%'
-          AND lower(l.reason) NOT LIKE 'next release%'
-          AND lower(l.reason) NOT LIKE 'next allocation window%'
-          AND lower(l.reason) NOT LIKE 'next booking proposal%'
-          AND lower(l.reason) NOT LIKE 'next roster refresh%'
-          AND lower(l.reason) NOT LIKE 'the next flight%'
-          AND lower(l.reason) NOT LIKE 'the next review%'
-          AND lower(l.reason) NOT LIKE 'the next week%'
-          AND lower(l.reason) NOT LIKE 'preliminary %superseded by the signed%'
-          AND lower(l.reason) NOT LIKE '%the signed quote supersedes it%'
+          {APPROVED_NOTE}
         ORDER BY l.effective_on DESC, l.reported_on DESC, l.limit_id DESC
         """,
         filters,
@@ -110,6 +124,7 @@ def read_snapshot(connection: sqlite3.Connection, request: Request) -> tuple[dic
 def recompute_metric(
     request: Request, deliveries: list[sqlite3.Row], pair_cap: int,
     margin_cents: int | None, minimum_outcomes: int = 0, secondary_floor: Fraction | None = None,
+    bounded: SecondaryBound | None = None,
 ) -> dict:
     spend = sum(cents(row["spend_usd"]) for row in deliveries)
     outcomes = [row["outcomes"] for row in deliveries if row["outcome_id"] is not None]
@@ -133,6 +148,8 @@ def recompute_metric(
         meets = rate <= ceiling if request.secondary_operator == "<=" else rate >= ceiling
         if secondary_floor is not None:
             meets = meets and rate >= secondary_floor
+    if bounded is not None:
+        meets = bounded.meets_limit
 
     primary_value = score = None
     primary_status = outcome_status
@@ -153,7 +170,8 @@ def recompute_metric(
         score = Fraction(count, spend)
 
     fundable = bool(
-        primary_status == sec_status == "confirmed" and meets and count and count >= minimum_outcomes
+        primary_status == "confirmed" and (sec_status == "confirmed" or bounded is not None)
+        and meets and count and count >= minimum_outcomes
         and pair_cap > 0 and score is not None and score > 0
     )
     return {
@@ -165,12 +183,13 @@ def recompute_metric(
         "secondary_status": sec_status, "secondary_rate_pct": rate, "meets_limit": meets,
         "primary_value": primary_value, "primary_status": primary_status,
         "score": score, "cap_cents": pair_cap, "fundable": fundable,
+        "secondary_bound": bounded,
     }
 
 
 def verify_independent(
     request: Request, plan: Plan, directory: Path, *, policy: str = "uncapped",
-    milestone: int = 2,
+    milestone: int = CURRENT_MILESTONE,
 ) -> VerifyResult:
     errors = []
     warnings = []
@@ -180,6 +199,8 @@ def verify_independent(
     with closing(open_snapshot(directory)) as connection:
         groups, scopes, limits = read_snapshot(connection, request)
         check_citations(connection, request, plan, limits, errors)
+        if milestone >= 3:
+            check_m3_outputs(connection, request, plan, groups, scopes, limits, directives, policy, errors)
         extra_clearances = {
             pair: check_extra_audits(
                 connection, request, plan, records, directives[Kind.ADDITIONAL_SECONDARY_LIMIT], errors,
@@ -198,11 +219,11 @@ def verify_independent(
                                  if row[key] is not None)
     if missing := expected_refs - cited_ids:
         errors.append(f"Missing independent evidence citations: {sorted(missing)}")
-    check_secondary_bounds(request, plan, groups, directives[Kind.SECONDARY_BOUND], errors)
     min_confirmed = max((item["count"] for item in directives[Kind.MIN_CONFIRMED_OUTCOMES]), default=0)
     secondary_floor = max(
         (Fraction(item["limit_pct"]) for item in directives[Kind.SECONDARY_FLOOR]), default=None,
     )
+    bounded = recompute_secondary_bounds(request, groups, directives[Kind.SECONDARY_BOUND], secondary_floor, errors)
     projection = directives[Kind.PROJECTION_FLOOR]
     min_projected = max((item.get("minimum", 0) for item in projection), default=0)
     full_alternatives = directives[Kind.FULL_BUDGET_ALTERNATIVES]
@@ -255,7 +276,9 @@ def verify_independent(
         else:
             margin = selected["value_cents"] - (incentive if selected["before_incentive"] else 0)
         margins[pair] = margin
-        expected[pair] = recompute_metric(request, deliveries, cap, margin, min_confirmed, secondary_floor)
+        expected[pair] = recompute_metric(
+            request, deliveries, cap, margin, min_confirmed, secondary_floor, bounded.get(pair),
+        )
         expected[pair]["fundable"] = expected[pair]["fundable"] and extra_clearances[pair]
 
     observed = {(metric.scope_id, metric.ad_id): metric for metric in plan.metrics}
@@ -299,7 +322,261 @@ SOURCE_TABLES = {
     "ad-limit": ("ad_limits", "limit_id", "max(reported_on, effective_on)"),
     "scope": ("case_scopes", "scope_id", "NULL"),
     "ad": ("ads", "ad_id", "NULL"),
+    "ab-test": ("ab_tests", "comparison_id", "min(reported_on)"),
+    "video-segment": ("video_segment_metrics", "segment_report_id", "reported_on"),
 }
+
+
+def check_m3_outputs(connection, request, plan, groups, scopes, limits, directives, policy, errors):
+    cited = {ref.get("source_id") for ref in plan.evidence_refs if isinstance(ref, dict)}
+    if not isinstance(plan.comparisons, list) or not isinstance(plan.creative_recs, list):
+        return
+    notes = sorted({(row["limit_id"], row["reason"]) for row in limits.values()})
+    rooms = {scope: (request.budget_cents if policy == "uncapped" else 0) if cap is None else cents(cap)
+             for scope, cap in scopes.items()}
+    pending = deciding_pending(plan, rooms)
+    conditional = ZERO_FOLLOWUP.search(request.question)
+    qualifying_zero = conditional is None or any(
+        key[1] == conditional[1] and
+        (observed := [row["outcomes"] for row in deliveries if row["outcome_id"] is not None]) and
+        all(count == 0 for count in observed)
+        for key, deliveries in groups.items()
+    )
+    if plan.creative_recs and (not CREATIVE_ASK.search(request.question) or not qualifying_zero):
+        errors.append("Creative output lacks a request trigger")
+    seen = set()
+    for comparison in plan.comparisons:
+        if not isinstance(comparison, dict):
+            errors.append("Invalid comparison item")
+            continue
+        for field in ("arms", "varied", "held_fixed"):
+            value = comparison.get(field)
+            if not isinstance(value, list) or not value or not all(isinstance(item, str) and item for item in value):
+                errors.append(f"Invalid comparison {field}")
+        comparison_id = comparison.get("comparison_id")
+        if comparison.get("status") == "analyzed" and isinstance(comparison_id, str):
+            if not (ANALYSIS.search(request.question) or pending):
+                errors.append(f"Analysis {comparison_id} lacks a comparison trigger")
+            if comparison_id in seen:
+                errors.append(f"Duplicate analysis {comparison_id}")
+            seen.add(comparison_id)
+            check_analyzed(connection, request, comparison, groups, directives, cited, errors)
+        elif comparison.get("status") == "proposed" and comparison_id is None:
+            if not (pending or PROPOSAL.search(request.question) and qualifying_zero):
+                errors.append("Proposed test lacks a request or decision-driving pending report trigger")
+            if None in seen:
+                errors.append("Duplicate proposed test")
+            seen.add(None)
+            check_proposal(request, plan.unallocated_cents, comparison, notes, cited, errors)
+        else:
+            errors.append("Invalid comparison status or ID")
+    for recommendation in plan.creative_recs:
+        check_creative(connection, request, recommendation, cited, errors)
+
+
+def check_creative(connection, request, item, cited, errors):
+    if not isinstance(item, dict) or not isinstance(item.get("source_id"), str):
+        errors.append("Creative recommendation has no source")
+        return
+    source = item["source_id"]
+    ad = item.get("ad_variant_id")
+    if source not in cited or ad not in cited:
+        errors.append(f"Uncited creative source {source} or ad {ad}")
+    reference = item.get("reference")
+    if not isinstance(reference, str) or not reference:
+        errors.append(f"Missing creative reference for {source}")
+        return
+    if source.startswith("video-segment_"):
+        row = connection.execute(
+            """
+            SELECT v.segment_start_ms, v.segment_end_ms
+            FROM video_segment_metrics v JOIN delivery_report d USING (delivery_id)
+            WHERE v.segment_report_id = ? AND v.reported_on <= ?
+              AND d.delivery_date <= ? AND d.ad_id = ?
+            """, (source, request.as_of.isoformat(), request.as_of.isoformat(), ad),
+        ).fetchone()
+
+        def stamp(ms):
+            mins, remainder = divmod(ms, 60000)
+            sec, millis = divmod(remainder, 1000)
+            return f"{mins:02}:{sec:02}" + (f".{millis:03}" if millis else "")
+
+        if row is None or reference != "–".join(stamp(ms) for ms in row):
+            errors.append(f"Invalid cutoff segment or timestamp in {source}")
+    else:
+        row = connection.execute(
+            "SELECT ad_copy FROM ads WHERE ad_id = ? AND campaign_id = ?",
+            (source, request.campaign_id),
+        ).fetchone()
+        if source != ad or row is None or not row[0] or reference not in row[0]:
+            errors.append(f"Creative copy is absent from {source}")
+
+
+def check_proposal(request, unallocated, proposal, notes, cited, errors):
+    terms = parse_test_terms(request, notes)
+    if isinstance(proposal.get("arms"), list) and len(proposal["arms"]) != terms[0].arms:
+        errors.append("Proposed test has the wrong number of arms")
+    expected = [recalculate_proposal(request, unallocated, quote) for quote in terms]
+    best = max(expected, key=lambda option: (
+        option.get("fits_budget") is True and option.get("fits_inventory") is True
+        and option.get("fits_deadline") is True, option.get("required_per_arm", 0),
+    ))
+    if len(expected) > 1:
+        best = {**best, "slot_options": expected}
+    structured = {
+        "slot", "slot_options", "quote_source_id", "estimated_cost_usd", "available_for_test_usd",
+        "fits_budget", "fits_deadline", "result_deadline", "result_date", "start_date", "delivery_days",
+        "review_days", "fits_inventory", "required_per_arm", "available_per_arm",
+        "shortfall_usd", "per_arm_affordable_usd", "headroom_usd",
+    }
+    for name in structured:
+        if (name in best) != (name in proposal) or (name in best and proposal[name] != best[name]):
+            errors.append(f"Proposed test {name}: expected {best.get(name)!r}, received {proposal.get(name)!r}")
+    for quote in terms:
+        if quote.source_id and quote.source_id not in cited:
+            errors.append(f"Uncited proposal quote {quote.source_id}")
+    decision = proposal.get("decision_rule")
+    if not isinstance(decision, str) or f"{request.secondary_limit_pct:g}%" not in decision:
+        errors.append("Proposed test decision rule omits the secondary threshold")
+
+
+def recalculate_proposal(request, unallocated, quote):
+    output = {}
+    if quote.source_id:
+        output["quote_source_id"] = quote.source_id
+    if quote.label:
+        output["slot"] = quote.label
+    total = quote.quoted_total_cents
+    if total is None and quote.media_cents is not None and quote.setup_cents is not None:
+        total = sum([quote.media_cents] * quote.arms, start=quote.setup_cents)
+    if total is not None:
+        output.update(estimated_cost_usd=usd(total), available_for_test_usd=usd(unallocated),
+                      fits_budget=unallocated >= total)
+        question = request.question.lower()
+        if "could afford" in question or "affordable per arm" in question:
+            after_fee = max(unallocated - (quote.setup_cents or 0), 0)
+            output["per_arm_affordable_usd"] = usd(divmod(after_fee, quote.arms)[0])
+        if "shortfall" in question:
+            output["shortfall_usd"] = usd(max(total - unallocated, 0))
+        if "room remains above" in question:
+            output["headroom_usd"] = usd(max(unallocated - total, 0))
+    if quote.required_per_arm is not None:
+        output["required_per_arm"] = quote.required_per_arm
+    if quote.available_per_arm is not None:
+        output["available_per_arm"] = quote.available_per_arm
+    if quote.required_per_arm is not None and quote.available_per_arm is not None:
+        output["fits_inventory"] = quote.available_per_arm >= quote.required_per_arm
+    delivery = quote.delivery_days
+    if delivery is None and quote.per_day_per_arm and quote.required_per_arm is not None:
+        full, extra = divmod(quote.required_per_arm, quote.per_day_per_arm)
+        delivery = full + bool(extra)
+    if quote.start is not None and delivery is not None and quote.review_days is not None:
+        result = quote.start + timedelta(days=delivery) + timedelta(days=quote.review_days)
+        output.update(start_date=str(quote.start), result_date=str(result), delivery_days=delivery,
+                      review_days=quote.review_days)
+        if quote.deadline is not None:
+            output.update(result_deadline=str(quote.deadline), fits_deadline=not result > quote.deadline)
+    return output
+
+
+def check_analyzed(connection, request, comparison, groups, directives, cited, errors):
+    identifier = comparison["comparison_id"]
+    cutoff = request.as_of.isoformat()
+    rows = connection.execute(
+        """
+        SELECT t.arm_id, d.scope_id FROM ab_tests t JOIN delivery_report d USING (delivery_id)
+        WHERE t.comparison_id = ? AND t.reported_on <= ? AND d.delivery_date <= ?
+        ORDER BY t.arm_id, t.delivery_id
+        """, (identifier, cutoff, cutoff),
+    ).fetchall()
+    visible_arms = sorted({row["arm_id"] for row in rows})
+    existing_scopes = {scope for scope, _ in groups}
+    if (identifier not in cited or len(visible_arms) < 2
+            or not any(row["scope_id"] in existing_scopes for row in rows)):
+        errors.append(f"Uncited or irrelevant analyzed comparison {identifier}")
+        return
+    if comparison.get("arms") != visible_arms:
+        errors.append(f"Analyzed comparison {identifier} has incorrect arm IDs")
+    expected = []
+    for arm in visible_arms:
+        deliveries = connection.execute(ARM_SQL, {
+            "cutoff": cutoff, "event": request.success_event, "metric": request.secondary_metric,
+            "comparison": identifier, "arm": arm,
+        }).fetchall()
+        facts = recompute_metric(request, deliveries, 0, None)
+        if request.objective == "net_value" and facts["outcome_status"] == "confirmed":
+            total, available = net_arm_contribution(connection, request, deliveries, directives, cited, errors)
+            facts["primary_value"] = total - facts["spend_cents"] if available else None
+            facts["primary_status"] = "confirmed" if available else "unavailable"
+        primary = facts["primary_value"]
+        counts = [facts["sec_num"], facts["sec_den"]]
+        rate = facts["secondary_rate_pct"]
+        sources = facts["delivery_ids"] + facts["outcome_report_ids"] + facts["secondary_report_ids"]
+        ad_ids = sorted({delivery["ad_id"] for delivery in deliveries})
+        for source in set(sources + ad_ids) - cited:
+            errors.append(f"Uncited evidence {source} for {identifier}")
+        record = {
+            "arm_id": arm, "delivery_ids": facts["delivery_ids"], "ad_variant_ids": ad_ids,
+            "source_ids": sources, "spend_usd": usd(facts["spend_cents"]),
+            "primary": {
+                "name": request.objective, "status": facts["primary_status"],
+                "unit": "count" if request.objective == "max_confirmed_outcomes" else "USD",
+                "value": primary if primary is None or request.objective == "max_confirmed_outcomes" else usd(primary),
+            },
+            "secondary": {
+                "name": request.secondary_metric, "status": facts["sec_status"], "unit": "percent",
+                "operator": request.secondary_operator, "limit": request.secondary_limit_pct,
+                "meets_limit": facts["meets_limit"], "value": None if rate is None else float(round(rate, 2)),
+            },
+        }
+        if facts["sec_status"] == "confirmed":
+            record["secondary"].update(numerator=counts[0], denominator=counts[1])
+        if facts["outcomes"] is not None:
+            record["qualifying_outcomes"] = facts["outcomes"]
+        expected.append(record)
+    isolated = comparison.get("isolated_change")
+    if type(isolated) is not bool or (isolated and (
+        len(comparison.get("varied", [])) != 1
+        or not {"offer", "placement", "audience"} <= set(comparison.get("held_fixed", []))
+    )):
+        errors.append(f"Unsupported single-change claim in {identifier}")
+    if comparison.get("results") != expected:
+        errors.append(f"Analyzed arm results for {identifier} differ from raw pooled reports")
+    if comparison.get("finding") != comparison_finding(expected, bool(isolated)):
+        errors.append(f"Analyzed finding for {identifier} differs from recomputed results")
+
+
+def net_arm_contribution(connection, request, deliveries, directives, cited, errors):
+    total = 0
+    for row in deliveries:
+        if row["outcome_id"] is None:
+            continue
+        limit = connection.execute(
+            f"""
+            SELECT l.* FROM ad_limits l WHERE l.scope_id = ? AND l.ad_id = ?
+              AND l.effective_on <= ? AND l.reported_on <= ? {APPROVED_NOTE}
+            ORDER BY l.effective_on DESC, l.reported_on DESC, l.limit_id DESC LIMIT 1
+            """,
+            (row["scope_id"], row["ad_id"], *([request.as_of.isoformat()] * 2)),
+        ).fetchone()
+        note = next((item for item in (parse_limit_note(limit) if limit else [])
+                     if item.kind == Kind.PER_AD_VALUE_OVERRIDE), None)
+        if note and note.source_id not in cited:
+            errors.append(f"Uncited analyzed finance evidence {note.source_id}")
+        question_values = sorted(
+            (item for item in directives[Kind.PER_AD_VALUE_OVERRIDE] if item["ad_id"] == row["ad_id"]
+             and item["effective_on"] <= request.as_of.isoformat()),
+            key=lambda item: item["effective_on"],
+        )
+        selected = note.params if note else question_values[-1] if question_values else None
+        unit = selected["value_cents"] if selected else request.outcome_value_cents
+        if unit is None:
+            return 0, False
+        if selected is None or selected["before_incentive"]:
+            unit -= request.incentive_cents or 0
+        total += unit * row["outcomes"]
+    return total, True
+
 
 
 def check_citations(connection, request, plan, effective_limits, errors) -> None:
@@ -321,7 +598,7 @@ def check_citations(connection, request, plan, effective_limits, errors) -> None
         row = connection.execute(
             f"SELECT {visible_on} FROM {table}.{table} WHERE {identity} = ?", (source_id,),
         ).fetchone()
-        if row is None:
+        if row is None or (table == "ab_tests" and row[0] is None):
             errors.append(f"Unknown citation {source_id}")
         elif row[0] is not None and row[0] > cutoff:
             errors.append(f"Citation {source_id} was unavailable at the cutoff")
@@ -353,7 +630,8 @@ def check_extra_audits(connection, request, plan, records, audits, errors) -> bo
     return True
 
 
-def check_secondary_bounds(request, plan, groups, bounds, errors) -> None:
+def recompute_secondary_bounds(request, groups, bounds, secondary_floor, errors) -> dict:
+    verdicts = {}
     for bound in bounds:
         denominator = bound["denominator"]
         confirmed = bound["adjudicated"]
@@ -363,17 +641,28 @@ def check_secondary_bounds(request, plan, groups, bounds, errors) -> None:
             continue
         pending = {
             pair for pair, deliveries in groups.items()
-            if any(row["secondary_id"] and row["numerator"] is None and row["denominator"] == denominator
+            if len(deliveries) == 1 and any(row["secondary_id"] and row["numerator"] is None and row["denominator"] == denominator
                    for row in deliveries)
         }
         if len(pending) != 1:
             errors.append("Bounded secondary audit could not be matched to one pending cohort")
             continue
-        worst = Fraction(100 * (numerator + denominator - confirmed), denominator)
-        if worst > Fraction(str(request.secondary_limit_pct)) and any(
-            (item.scope_id, item.ad_id) in pending for item in plan.allocations
-        ):
-            errors.append("Allocation fails the required worst-case secondary limit")
+        lower = Fraction(numerator * 100, denominator)
+        upper = Fraction((numerator + bound["unresolved"]) * 100, denominator)
+        target = Fraction(str(request.secondary_limit_pct))
+        lower_is_better = request.secondary_operator == "<="
+        outcomes = [(rate <= target if lower_is_better else rate >= target)
+                    and (secondary_floor is None or rate >= secondary_floor) for rate in (lower, upper)]
+        certain = outcomes[0] if outcomes[0] == outcomes[1] else None
+        if secondary_floor is not None and lower_is_better and lower < secondary_floor and upper > target:
+            certain = False if secondary_floor > target else None
+        threshold_count = target * denominator / 100
+        max_extra = (threshold_count.numerator // threshold_count.denominator - numerator
+                     if lower_is_better else bound["unresolved"] if upper >= target else None)
+        verdicts[pending.pop()] = SecondaryBound(
+            lower if lower_is_better else upper, upper if lower_is_better else lower, max_extra, certain,
+        )
+    return verdicts
 
 
 def check_portfolio(request, plan, portfolio, metrics, regions, rooms, errors) -> None:

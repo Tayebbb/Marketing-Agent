@@ -123,12 +123,27 @@ def test_holdback_limits_spendable_cash_but_reconciles_original_budget(samples, 
     assert trace["independent_verifier"].ok
 
 
-@pytest.mark.parametrize(("case_id", "worst"), [("case_642", 2), ("case_643", 3)])
-def test_routing_bound_is_reported_and_pending_sql_cannot_fund(case_id, worst, evidence_store):
+@pytest.mark.parametrize(("case_id", "worst", "meets", "winner"), [
+    ("case_642", 2, True, "ad_191"), ("case_643", 3, None, "ad_107"),
+])
+def test_routing_bound_authorizes_only_an_actionable_range(case_id, worst, meets, winner, evidence_store):
     request = next(row for row in read_requests(config.DEFAULT_INPUT) if row.case_id == case_id)
     plan, trace = build_plan(request, evidence_store)
     bound = trace["constraints"]["secondary_bounds"][0]
     assert bound["worst_rate_pct"] == worst
     assert bound["passes_bound"] is (worst == 2)
-    assert "ad_191" not in {item.ad_id for item in plan.allocations}
+    assert {item.ad_id for item in plan.allocations} == {winner}
+    metric = next(item for item in plan.metrics if item.ad_id == "ad_191")
+    assert (metric.secondary_status, metric.secondary_rate_pct, metric.meets_limit) == ("pending", None, meets)
+    assert trace["independent_verifier"].ok
+
+
+@pytest.mark.parametrize(("limit", "expected"), [(1, True), (2, None), (4, False)])
+def test_bounded_lower_limit_equality_and_ambiguity(limit, expected, evidence_store):
+    request = next(row for row in read_requests(config.DEFAULT_INPUT) if row.case_id == "case_643")
+    request = replace(request, secondary_operator=">=", secondary_limit_pct=limit)
+    plan, trace = build_plan(request, evidence_store)
+    metric = next(item for item in plan.metrics if item.ad_id == "ad_191")
+    assert metric.meets_limit is expected
+    assert trace["constraints"]["secondary_bounds"][0]["worst_rate_pct"] == 1
     assert trace["independent_verifier"].ok

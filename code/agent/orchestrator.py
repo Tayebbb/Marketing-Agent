@@ -9,8 +9,9 @@ from .constraints import booking_rules, parse_limit_note, parse_question, value_
 from .db import to_cents
 from .evidence import EvidenceStore, Snapshot, build_candidates, latest_visible
 from .limits import pair_cap, scope_room, select_effective_limit
+from .m3 import add_m3
 from .metrics import compute_metrics
-from .models import ConstraintKind, Plan, Request
+from .models import ConstraintKind, Plan, Request, SecondaryBound
 from .rationale import build_rationale
 from .serialize import usd
 from .verify import verify_plan
@@ -52,6 +53,7 @@ def build_plan(
          if item.kind == ConstraintKind.SECONDARY_FLOOR), default=None,
     )
     audits = [item for item in directives if item.kind == ConstraintKind.ADDITIONAL_SECONDARY_LIMIT]
+    bounds = resolve_bounds(request, directives, snapshot, store, secondary_floor)
     extra_reports = {}
     for candidate in snapshot.candidates:
         key = candidate.scope_id, candidate.ad_id
@@ -60,6 +62,7 @@ def build_plan(
         metric = compute_metrics(
             request, candidate, cap, value_override=value_override(key, directives, request.as_of),
             minimum_outcomes=minimum_outcomes, secondary_floor=secondary_floor,
+            secondary_bound=bounds.get(key),
         )
         for audit in audits:
             name = audit.params["metric"]
@@ -94,26 +97,15 @@ def build_plan(
                 "detail": f"Separate {name} audit: {report.value if report.value is not None else report.status}.",
             })
             source_dates[source_id] = report.reported_on
-    secondary_bounds = []
-    for item in directives:
-        if item.kind != ConstraintKind.SECONDARY_BOUND:
-            continue
-        bound = item.params
-        denominator = bound["denominator"]
-        unresolved = denominator - bound["adjudicated"]
-        limit_pct = Fraction(str(request.secondary_limit_pct))
-        for metric in metrics:
-            if metric.sec_status != "pending":
-                continue
-            best = Fraction(100 * bound["numerator"], denominator)
-            worst = Fraction(100 * (bound["numerator"] + unresolved), denominator)
-            secondary_bounds.append({
-                "scope_id": metric.scope_id, "ad_id": metric.ad_id,
-                "report_ids": metric.secondary_report_ids,
-                "best_rate_pct": best, "worst_rate_pct": worst, "passes_bound": worst <= limit_pct,
-                "additional_count_allowed": floor(limit_pct * denominator / 100) - bound["numerator"],
-                "status": metric.sec_status,
-            })
+    secondary_bounds = [
+        {"scope_id": metric.scope_id, "ad_id": metric.ad_id, "report_ids": metric.secondary_report_ids,
+         "best_rate_pct": bound.best_case_pct, "worst_rate_pct": bound.worst_case_pct,
+         "passes_bound": bound.meets_limit is True,
+         "additional_count_allowed": bound.max_additional_tolerable, "status": "pending"}
+        for metric in metrics if (bound := metric.secondary_bound) is not None
+    ]
+    if secondary_bounds:
+        references[0]["detail"] += " Request supplies the fixed-cohort audit counts for authorization."
     flags = []
     if null_scopes:
         flags.append("uncapped_scope")
@@ -125,11 +117,14 @@ def build_plan(
     )
     strategy = describe_decision_rules(request, plan, rules, secondary_bounds, portfolio)
     plan = replace(plan, rationale=" ".join([build_rationale(request, plan, policy, limits), *strategy]))
+    if config.CURRENT_MILESTONE >= 3:
+        plan = add_m3(request, plan, snapshot, store, directives, limit_decisions, source_dates, rooms)
     verdict = verify_plan(request, plan, snapshot, store, limits, source_dates, policy)
     original_verdict = verdict
     tools = ["build_candidates", "parse_question", "select_effective_limit", "parse_limit_note",
              "compute_metrics", "allocate",
-             "cite_evidence", "build_rationale", "verify_plan"]
+             "cite_evidence", "build_rationale", "find_comparisons", "build_proposal",
+             "pick_creative", "verify_plan"]
     if not verdict.ok:
         plan = replace(
             plan, allocations=[], unallocated_cents=request.budget_cents,
@@ -174,6 +169,8 @@ def build_plan(
         "a2_same_date_ties": snapshot.ties,
         "a2_same_date_tie_count": len(snapshot.ties),
         "metrics": metrics,
+        "comparisons": plan.comparisons,
+        "creative_recommendations": plan.creative_recs,
         "allocator_decisions": allocator_decisions,
         "allocations": plan.allocations,
         "unallocated_cents": plan.unallocated_cents,
@@ -183,6 +180,41 @@ def build_plan(
         "usage": {"model_calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0},
     }
     return plan, trace
+
+
+def resolve_bounds(request, directives, snapshot, store, secondary_floor) -> dict:
+    result = {}
+    for item in directives:
+        if item.kind != ConstraintKind.SECONDARY_BOUND:
+            continue
+        data = item.params
+        denominator = data["denominator"]
+        candidates = [
+            candidate for candidate in snapshot.candidates
+            if candidate.sec_status == "pending" and len(candidate.delivery_ids) == 1
+            and any(
+                row["report_id"] in candidate.secondary_report_ids and row["denominator"] == denominator
+                for row in store.secondary.get((candidate.delivery_ids[0], request.secondary_metric), [])
+            )
+        ]
+        if len(candidates) != 1:
+            continue
+        low = Fraction(100 * data["numerator"], denominator)
+        high = Fraction(100 * (data["numerator"] + data["unresolved"]), denominator)
+        limit = Fraction(str(request.secondary_limit_pct))
+        if request.secondary_operator == "<=":
+            best, worst = low, high
+            meets = True if high <= limit else False if low > limit else None
+            max_additional = floor(limit * denominator / 100) - data["numerator"]
+        else:
+            best, worst = high, low
+            meets = True if low >= limit else False if high < limit else None
+            max_additional = data["unresolved"] if high >= limit else None
+        if secondary_floor is not None and low < secondary_floor:
+            meets = False if high < secondary_floor or meets is False else None
+        candidate = candidates[0]
+        result[candidate.scope_id, candidate.ad_id] = SecondaryBound(best, worst, max_additional, meets)
+    return result
 
 
 def describe_decision_rules(request, plan, rules, secondary_bounds, portfolio) -> list[str]:
@@ -210,9 +242,12 @@ def describe_decision_rules(request, plan, rules, secondary_bounds, portfolio) -
             notes.append(note)
     for bound in secondary_bounds:
         notes.append(
-            f"The audit handoff bounds {bound['ad_id']} from {float(bound['best_rate_pct']):g}% "
-            f"to {float(bound['worst_rate_pct']):g}%. Its SQLite secondary report is pending."
+            f"The pending audit for {bound['ad_id']} has a best case of {float(bound['best_rate_pct']):g}% "
+            f"and a worst case of {float(bound['worst_rate_pct']):g}% against "
+            f"{request.secondary_operator} {request.secondary_limit_pct:g}%."
         )
+        if bound["additional_count_allowed"] is not None:
+            notes.append(f"The bound permits {bound['additional_count_allowed']} additional counted events.")
     return notes
 
 
