@@ -11,8 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent.db import read_requests
 from evaluation.audit import EvidenceIndex, evaluate, load_json, metric_pair, parse_row, read_csv, tool_payloads
-from evaluation.mutations import run_mutations
-from evaluation.reports import allocation_report, delta_counts, delta_rows, evaluation_report, usage_report
+from evaluation.mutations import blocked_allocation_control, run_mutations
+from evaluation.reports import allocation_diffs, allocation_report, delta_counts, delta_rows, evaluation_report, usage_report
 from evaluation.semantic import LIMIT, apply_semantic, fill_gaps, final_draft, gap_review, reusable_answers
 
 CODE = Path(__file__).resolve().parents[1]
@@ -150,6 +150,8 @@ def main(argv=None):
                 and any(name == "get_metrics" and any(source.startswith("outcome-report_") for source in result["source_ids"])
                         for name, _, result in tool_payloads(traces[req.case_id])))
     mutations = run_mutations(seed, after[seed.case_id], traces[seed.case_id], before[seed.case_id], index)
+    if (args.traces / "m6_run.json").is_file():
+        mutations["mutations"].append(blocked_allocation_control(requests, after, traces, before, index, verdicts))
     if not all(item["caught"] for item in mutations["mutations"]):
         raise RuntimeError("A seeded defect escaped its intended evaluator check")
     delta = delta_rows(before, after, traces, verdicts)
@@ -183,20 +185,30 @@ def main(argv=None):
         "a1": {identifier: {key: item.stats[key] for key in ("a1_scopes", "a1_cents", "a1_pairs")}
                for identifier, item in verdicts.items() if item.stats.get("a1_scopes")},
     }
-    usage, costs = usage_report(args.traces, traces)
-    summary["costs"] = costs
-    args.reports.mkdir(parents=True, exist_ok=True)
     changes = args.traces / "allocation_changes.json"
     prior_path = args.traces.parent / "m5-baseline" / "summary.json"
     prior = load_json(prior_path) if changes.is_file() and prior_path.is_file() else None
+    m6_baseline = args.traces.parent / "m6-baseline"
+    prior_m6 = load_json(m6_baseline / "summary.json") if changes.is_file() and m6_baseline.is_dir() else None
+    usage, costs = usage_report(args.traces, traces, final_stage="M6.1" if prior_m6 else "M6")
+    summary["costs"] = costs
+    args.reports.mkdir(parents=True, exist_ok=True)
     (args.reports / "evaluation.md").write_text(
-        evaluation_report(verdicts, summary["delta"], falls, samples, stats, mutations, prior=prior),
+        evaluation_report(verdicts, summary["delta"], falls, samples, stats, mutations, prior=prior, prior_m6=prior_m6),
         encoding="utf-8", newline="\n",
     )
     (args.reports / "usage_report.md").write_text(usage, encoding="utf-8", newline="\n")
     if changes.is_file():
-        (args.reports / "allocation_changes.md").write_text(allocation_report(load_json(changes)),
-                                                          encoding="utf-8", newline="\n")
+        detail = allocation_report(load_json(changes))
+        if prior_m6:
+            frozen = read_csv(m6_baseline / "reference.csv")
+            if frozen.keys() != after.keys():
+                parser.error("The frozen M6 output must cover the same case IDs")
+            final_changes = allocation_diffs(frozen, after, traces)
+            summary["allocation_changes_from_m6"] = [item["case_id"] for item in final_changes]
+            detail = allocation_report(final_changes, "M6", "M6.1") + "\n" + allocation_report(
+                load_json(changes), "M5", "M6.1", heading="##")
+        (args.reports / "allocation_changes.md").write_text(detail, encoding="utf-8", newline="\n")
     audit_dir = args.traces.parent / ("m6-evaluation" if changes.is_file() else "m5-evaluation")
     audit_dir.mkdir(parents=True, exist_ok=True)
     (audit_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n",

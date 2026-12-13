@@ -1,19 +1,20 @@
 # Scored evaluation
 
-500 cases reviewed offline. 222 PASS, 278 WARN and 0 FAIL. A FAIL is a checkable material defect. A WARN is a coverage, grounding or review gap. Overall status is the worst axis.
+500 cases reviewed offline. 223 PASS, 277 WARN and 0 FAIL. A FAIL is a checkable material defect. A WARN is a coverage, grounding or review gap. Overall status is the worst axis.
 
 | Axis | PASS | WARN | FAIL |
 |---|---:|---:|---:|
 | Evidence | 440 | 60 | 0 |
 | Reasoning | 247 | 253 | 0 |
-| Decision | 479 | 21 | 0 |
+| Decision | 480 | 20 | 0 |
 
-## Frozen M5 baseline
+## Frozen baselines
 
 | Stage | PASS | WARN | FAIL |
 |---|---:|---:|---:|
 | M5 audit of M4 output | 139 | 342 | 19 |
-| M6 final | 222 | 278 | 0 |
+| M6 at b6fefc8 | 222 | 278 | 0 |
+| M6.1 final | 223 | 277 | 0 |
 
 See [allocation_changes.md](allocation_changes.md) for changed amounts, eligibility findings, and verifier results.
 
@@ -22,9 +23,9 @@ See [allocation_changes.md](allocation_changes.md) for changed amounts, eligibil
 | Change | Cases |
 |---|---:|
 | Identical | 0 |
-| Narrative only | 363 |
+| Narrative only | 364 |
 | Rationale only | 34 |
-| Allocations changed | 34 |
+| Allocations changed | 33 |
 | Creative changed | 68 |
 | Creative new anchors | 62 |
 | Creative anchor review | 1 |
@@ -52,13 +53,14 @@ No final case used the baseline fallback.
 
 Unmodified `case_37` received PASS. Each defect was injected into a separate in-memory copy.
 
-| Mutation | Verdict | Intended check |
-|---|---|---|
-| wrong amount | FAIL | budget_balance |
-| future citation | FAIL | future_evidence |
-| ungrounded claim | FAIL | invented_research |
-| wrong report | FAIL | wrong_report |
-| missing limit | FAIL | missing_limit |
+| Case | Mutation | Verdict | Intended check |
+|---|---|---|---|
+| case_37 | wrong amount | FAIL | budget_balance |
+| case_37 | future citation | FAIL | future_evidence |
+| case_37 | ungrounded claim | FAIL | invented_research |
+| case_37 | wrong report | FAIL | wrong_report |
+| case_37 | missing limit | FAIL | missing_limit |
+| case_61 | funds blocked ad | FAIL | funds_blocked_ad |
 
 ## Case verdicts
 
@@ -168,7 +170,7 @@ Unmodified `case_37` received PASS. Each defect was injected into a separate in-
 | case_168 | PASS | WARN | PASS | WARN | brief True · metrics 2/2 · limits 1 · complete trials 0/0 · media 0 · direct citations 11/11 · A1 1 null scopes, $72.00 funded · semantic 5 matched answers | Reasoning WARN — test_fit.proposal.1 returned needs_repair (shipped match) |
 | case_169 | PASS | PASS | PASS | PASS | brief True · metrics 4/4 · limits 0 · complete trials 0/0 · media 0 · direct citations 17/17 · semantic 4 matched answers | Relevant retrieval and independent recomputation support the shipped row. |
 | case_170 | WARN | WARN | PASS | WARN | brief True · metrics 2/2 · limits 0 · complete trials 0/0 · media 0 · direct citations 10/10 · semantic 6 matched answers | Evidence WARN — Requested delivery_2057 was disclosed as missing or unusable rather than cited as evidence • Reasoning WARN — claim_support.rationale.4 returned insufficient_evidence (shipped match) |
-| case_171 | PASS | PASS | WARN | WARN | brief True · metrics 2/2 · limits 0 · complete trials 0/0 · media 2 · direct citations 10/10 · semantic 5 matched answers | Decision WARN — Withheld 2 candidate(s) pending mandatory clearance |
+| case_171 | PASS | PASS | WARN | WARN | brief True · metrics 2/2 · limits 0 · complete trials 0/0 · media 2 · direct citations 10/10 · semantic 5 matched answers | Decision WARN — Withheld 1 candidate(s) pending mandatory clearance |
 | case_172 | PASS | WARN | PASS | WARN | brief True · metrics 2/2 · limits 1 · complete trials 0/0 · media 0 · direct citations 11/11 · semantic 6 matched answers | Reasoning WARN — claim_support.rationale.4 returned insufficient_evidence (shipped match) • Reasoning WARN — test_fit.proposal.1 returned needs_repair (shipped match) |
 | case_173 | PASS | PASS | PASS | PASS | brief True · metrics 2/2 · limits 0 · complete trials 0/0 · media 0 · direct citations 10/10 · semantic 4 matched answers | Relevant retrieval and independent recomputation support the shipped row. |
 | case_175 | PASS | PASS | PASS | PASS | brief True · metrics 2/2 · limits 0 · complete trials 0/0 · media 0 · direct citations 10/10 · semantic 4 matched answers | Relevant retrieval and independent recomputation support the shipped row. |
@@ -362,7 +364,7 @@ Unmodified `case_37` received PASS. Each defect was injected into a separate in-
 | case_402 | PASS | WARN | PASS | WARN | brief True · metrics 3/3 · limits 2 · complete trials 0/0 · media 1 · direct citations 17/17 · semantic 8 matched answers | Reasoning WARN — test_fit.proposal.1 returned needs_repair (shipped match) |
 | case_404 | PASS | WARN | PASS | WARN | brief True · metrics 3/3 · limits 2 · complete trials 0/0 · media 1 · direct citations 17/17 · semantic 8 matched answers | Reasoning WARN — claim_support.rationale.6 returned insufficient_evidence (shipped match) |
 | case_406 | PASS | WARN | PASS | WARN | brief True · metrics 2/2 · limits 1 · complete trials 0/0 · media 0 · direct citations 11/11 · semantic 5 matched answers | Reasoning WARN — test_fit.proposal.1 returned needs_repair (shipped match) |
-| case_407 | PASS | PASS | WARN | WARN | brief True · metrics 2/2 · limits 0 · complete trials 0/0 · media 2 · direct citations 10/10 · semantic 3 matched answers | Decision WARN — Withheld 2 candidate(s) pending mandatory clearance |
+| case_407 | PASS | PASS | PASS | PASS | brief True · metrics 2/2 · limits 0 · complete trials 0/0 · media 2 · direct citations 10/10 · semantic 3 matched answers | Relevant retrieval and independent recomputation support the shipped row. |
 | case_408 | PASS | PASS | PASS | PASS | brief True · metrics 2/2 · limits 0 · complete trials 0/0 · media 0 · direct citations 10/10 · A1 1 null scopes, $145.00 funded · semantic 5 matched answers | Relevant retrieval and independent recomputation support the shipped row. |
 | case_409 | PASS | PASS | PASS | PASS | brief True · metrics 2/2 · limits 2 · complete trials 1/1 · media 2 · direct citations 15/15 · semantic 3 matched answers | Relevant retrieval and independent recomputation support the shipped row. |
 | case_411 | PASS | PASS | PASS | PASS | brief True · metrics 2/2 · limits 0 · complete trials 1/1 · media 0 · direct citations 11/11 · semantic 4 matched answers | Relevant retrieval and independent recomputation support the shipped row. |
@@ -510,7 +512,7 @@ Unmodified `case_37` received PASS. Each defect was injected into a separate in-
 | case_578 | PASS | WARN | PASS | WARN | brief True · metrics 2/2 · limits 1 · complete trials 0/0 · media 0 · direct citations 11/11 · semantic 7 matched answers | Reasoning WARN — test_fit.proposal.1 returned needs_repair (shipped match) |
 | case_579 | PASS | PASS | WARN | WARN | brief True · metrics 2/2 · limits 2 · complete trials 1/1 · media 2 · direct citations 13/13 · semantic 3 matched answers | Decision WARN — Withheld 1 candidate(s) pending mandatory clearance |
 | case_580 | PASS | WARN | PASS | WARN | brief True · metrics 2/2 · limits 0 · complete trials 0/0 · media 0 · direct citations 10/10 · semantic 4 matched answers | Reasoning WARN — claim_support.rationale.4 returned insufficient_evidence (shipped match) |
-| case_581 | PASS | PASS | WARN | WARN | brief True · metrics 2/2 · limits 0 · complete trials 0/0 · media 2 · direct citations 10/10 · semantic 1 matched answers | Decision WARN — Withheld 2 candidate(s) pending mandatory clearance |
+| case_581 | PASS | PASS | WARN | WARN | brief True · metrics 2/2 · limits 0 · complete trials 0/0 · media 2 · direct citations 10/10 · semantic 1 matched answers | Decision WARN — Withheld 1 candidate(s) pending mandatory clearance |
 | case_582 | WARN | WARN | PASS | WARN | brief True · metrics 2/2 · limits 0 · complete trials 0/0 · media 0 · direct citations 11/11 · semantic 6 matched answers | Evidence WARN — Requested delivery_2331 was disclosed as missing or unusable rather than cited as evidence • Reasoning WARN — claim_support.rationale.4 returned insufficient_evidence (shipped match) • Reasoning WARN — claim_support.rationale.5 returned insufficient_evidence (shipped match) |
 | case_584 | PASS | PASS | PASS | PASS | brief True · metrics 3/3 · limits 2 · complete trials 0/0 · media 0 · direct citations 16/16 · semantic 5 matched answers | Relevant retrieval and independent recomputation support the shipped row. |
 | case_585 | PASS | PASS | PASS | PASS | brief True · metrics 3/3 · limits 2 · complete trials 0/0 · media 0 · direct citations 16/16 · semantic 5 matched answers | Relevant retrieval and independent recomputation support the shipped row. |

@@ -87,22 +87,41 @@ def usd(amount):
     return f"${amount:,.2f}"
 
 
-def allocation_report(changes):
+def allocation_diffs(reference, shipped, traces):
+    keys = ("allocations_json", "unallocated_budget_usd")
+    changes = []
+    for case_id, final_row in shipped.items():
+        before, after = parse_row(reference[case_id]), parse_row(final_row)
+        if all(before[key] == after[key] for key in keys):
+            continue
+        trace = traces[case_id]
+        changes.append({"case_id": case_id, "before": before[keys[0]], "after": after[keys[0]],
+                        "unallocated_before": before[keys[1]], "unallocated_after": after[keys[1]],
+                        "eligibility": [finding for finding in trace["m6_eligibility"] if finding["mandatory"]],
+                        "independent_verifier": trace["independent_verifier"]["ok"]})
+    return changes
+
+
+def allocation_report(changes, before_stage="M5", after_stage="M6", heading="#"):
     def allocations(entries):
         return ", ".join(f"`{item['ad_variant_id']}` in `{item['scope']['scope_id']}` "
                          f"{usd(Decimal(str(item['allocation_usd'])))}" for item in entries) or "None"
 
-    lines = ["# M5 to M6 allocation changes", "",
+    lines = [f"{heading} {before_stage} to {after_stage} allocation changes", "",
              f"{len(changes)} cases changed. The independent verifier accepted "
              f"{sum(item['independent_verifier'] for item in changes)} of them.", "",
-             "| Case | M5 allocation | M6 allocation | Unallocated M5 → M6 | Eligibility and evidence | Independent verifier |",
+             f"| Case | {before_stage} allocation | {after_stage} allocation | Unallocated {before_stage} → {after_stage} | "
+             "Eligibility and evidence | Independent verifier |",
              "|---|---|---|---|---|---|"]
     for item in changes:
         reasons = []
         for finding in item["eligibility"]:
             sources = ", ".join(dict.fromkeys(f"{ref['detail'].split(']', 1)[0][1:]} `{ref['source_id']}`"
                                                for ref in finding["evidence"]))
-            reasons.append(f"`{finding['ad_id']}` {finding['status']} for {finding['requirement']} ({sources})")
+            copy = next((ref["detail"].removeprefix("[catalog_copy] ") for ref in finding["evidence"]
+                         if ref["detail"].startswith("[catalog_copy] ")), "")
+            detail = f". Catalog wording: {copy}" if before_stage == "M6" and finding["status"] == "cleared" and copy else ""
+            reasons.append(f"`{finding['ad_id']}` {finding['status']} for {finding['requirement']} ({sources}){detail}")
         balance = " → ".join(usd(Decimal(str(item[key]))) for key in ("unallocated_before", "unallocated_after"))
         verdict = "PASS" if item["independent_verifier"] else "FAIL"
         reason = "; ".join(reasons).replace("|", "\\|")
@@ -140,7 +159,7 @@ def ledger(path):
     return items, groups, total
 
 
-def usage_report(trace_dir, traces):
+def usage_report(trace_dir, traces, final_stage="M6"):
     scored = trace_dir / "usage.jsonl"
     items, groups, total = ledger(scored)
     rows = [
@@ -198,11 +217,11 @@ def usage_report(trace_dir, traces):
                  f"The accumulated cost was {usd(development['cost'])}. Earlier smoke and judge rows used the general input rate "
                  "for some Responses cache writes. Repricing the recorded token categories reconciles the difference without modifying the raw logs."])
     if m6:
-        rows.extend(["", "## M6 final output", "",
-                     f"M6 reconstructed the final plan offline from the preserved {m6['source']} traces. "
+        rows.extend(["", f"## {final_stage} final output", "",
+                     f"{final_stage} reconstructed the final plan offline from the preserved {m6['source']} traces. "
                      f"It made {m6['model_calls']} additional API calls and spent {usd(m6['cost_usd'])}. "
                      "The paid ledger above belongs to the archived investigation and is included once.",
-                     f"Cumulative development spend through M6 was ${development['cost'] + Decimal(str(m6['cost_usd'])):.2f}."])
+                     f"Cumulative development spend through {final_stage} was ${development['cost'] + Decimal(str(m6['cost_usd'])):.2f}."])
     return "\n".join(rows) + "\n", {"scored": str(total["cost"]), "development": str(development["cost"])}
 
 
@@ -210,7 +229,7 @@ def pipe(value):
     return str(value).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
-def evaluation_report(verdicts, comparison, fallbacks, samples, stats, mutations, prior=None):
+def evaluation_report(verdicts, comparison, fallbacks, samples, stats, mutations, prior=None, prior_m6=None):
     counts = Counter(verdict.level() for verdict in verdicts.values())
     rows = ["# Scored evaluation", "",
             f"{len(verdicts)} cases reviewed offline. {counts['PASS']} PASS, {counts['WARN']} WARN and {counts['FAIL']} FAIL. "
@@ -221,9 +240,12 @@ def evaluation_report(verdicts, comparison, fallbacks, samples, stats, mutations
         rows.append(f"| {axis} | {c['PASS']} | {c['WARN']} | {c['FAIL']} |")
     if prior is not None:
         before = prior["overall"]
-        rows.extend(["", "## Frozen M5 baseline", "", "| Stage | PASS | WARN | FAIL |", "|---|---:|---:|---:|",
-                     f"| M5 audit of M4 output | {before['PASS']} | {before['WARN']} | {before['FAIL']} |",
-                     f"| M6 final | {counts['PASS']} | {counts['WARN']} | {counts['FAIL']} |", "",
+        rows.extend(["", "## Frozen baselines", "", "| Stage | PASS | WARN | FAIL |", "|---|---:|---:|---:|",
+                     f"| M5 audit of M4 output | {before['PASS']} | {before['WARN']} | {before['FAIL']} |"])
+        if prior_m6:
+            old = Counter(prior_m6["overall"])
+            rows.append(f"| M6 at b6fefc8 | {old['PASS']} | {old['WARN']} | {old['FAIL']} |")
+        rows.extend([f"| {'M6.1' if prior_m6 else 'M6'} final | {counts['PASS']} | {counts['WARN']} | {counts['FAIL']} |", "",
                      "See [allocation_changes.md](allocation_changes.md) for changed amounts, eligibility findings, and verifier results."])
     rows.extend(["", "## M3 versus evaluated output", "", "| Change | Cases |", "|---|---:|"])
     for key, count in comparison.items():
@@ -248,8 +270,9 @@ def evaluation_report(verdicts, comparison, fallbacks, samples, stats, mutations
     rows.extend(["", "## Evaluator controls", "",
                  f"Unmodified `{mutations['case_id']}` received {mutations['control_verdict']}. "
                  "Each defect was injected into a separate in-memory copy.", "",
-                 "| Mutation | Verdict | Intended check |", "|---|---|---|"])
-    rows.extend(f"| {item['mutation'].replace('_', ' ')} | {item['verdict']} | {item['expected_check']} |"
+                 "| Case | Mutation | Verdict | Intended check |", "|---|---|---|---|"])
+    rows.extend(f"| {item.get('case_id', mutations['case_id'])} | {item['mutation'].replace('_', ' ')} | "
+                f"{item['verdict']} | {item['expected_check']} |"
                 for item in mutations["mutations"])
     rows.extend(["", "## Case verdicts", "",
                  "| Case ID | Evidence | Reasoning | Decision | Verdict | Relevant steps | Reasons |",

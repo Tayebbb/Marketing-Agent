@@ -51,3 +51,27 @@ def run_mutations(request, original, trace, baseline, index):
         findings.append({"mutation": label, "verdict": verdict.level(), "expected_check": expected,
                          "caught": verdict.level() == "FAIL" and expected_check})
     return {"case_id": request.case_id, "control_verdict": unmodified.level(), "mutations": findings}
+
+
+def blocked_allocation_control(requests, shipped, traces, baseline, index, verdicts):
+    """Reintroduce a formerly numerically valid rollout excluded by creative clearance."""
+    for request in requests:
+        case_id = request.case_id
+        trace = traces[case_id]
+        if verdicts[case_id].level() == "FAIL" or trace.get("m6_artwork") is None:
+            continue
+        blocked = {(item["scope_id"], item["ad_id"]) for item in trace["m6_eligibility"] if item["status"] == "blocked"}
+        prior = parse_row(baseline[case_id])["allocations_json"]
+        if not any((item["scope"]["scope_id"], item["ad_variant_id"]) in blocked for item in prior):
+            continue
+        changed = {**shipped[case_id], **{key: baseline[case_id][key]
+                                       for key in ("allocations_json", "unallocated_budget_usd")}}
+        verdict = evaluate(request, changed, trace, baseline[case_id], index)
+        # The same exclusion also reports nonfundability. Ignore that duplicate diagnosis only.
+        errors = {code for entries in verdict.issues.values() for severity, code, detail in entries
+                  if severity == "FAIL" and not (code == "independent_recompute"
+                                                  and detail.endswith("failed independently recomputed fundability"))}
+        if errors == {"funds_blocked_ad"}:
+            return {"mutation": "funds_blocked_ad", "verdict": verdict.level(), "expected_check": "funds_blocked_ad",
+                    "caught": True, "case_id": case_id}
+    raise RuntimeError("No blocked allocation control failed solely for creative clearance")

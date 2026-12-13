@@ -6,6 +6,7 @@ import pytest
 
 from agent import config
 from agent.db import read_requests
+from agent.eligibility import frames_for
 from agent.models import Allocation
 from agent.orchestrator import build_plan
 from agent.replay import from_traces
@@ -23,6 +24,16 @@ def observed(ad, store, text, **overrides):
         "ad_id": ad, "media_path": store.ads[ad]["media_path"],
         "generic": {"observations": [{"frame_ms": 0, "on_screen_text": [text], "visible_objects": [], **overrides}]},
     }
+
+
+@pytest.mark.parametrize(("windows", "expected"), [([], [0, 1000, 2000]), ([(1000, 2000)], [1000])])
+def test_video_frames_are_retained_without_segment_metadata(windows, expected):
+    ad = {"ad_id": "ad_1", "media_path": "clip.mp4"}
+    artwork = [{**ad, "generic": {"observations": [
+        {"frame_ms": timestamp, "on_screen_text": [], "visible_objects": []}
+        for timestamp in (-1, 0, 1000, 2000)
+    ]}}]
+    assert [frame.frame_ms for frame in frames_for(ad, artwork, windows)] == expected
 
 
 def test_blocked_asset_is_removed_before_allocator_and_verifier_rejects_it(evidence_store):

@@ -54,6 +54,9 @@ def stage_code(target):
     copy(TRACES / "m3-baseline" / "output.csv", target / "traces" / "m3-baseline" / "reference.csv")
     for name in ("evaluation.md", "summary.json", "usage_report.md"):
         copy(TRACES / "m5-baseline" / name, target / "traces" / "m5-baseline" / name)
+    if (TRACES / "m6-baseline").is_dir():
+        for name in ("reference.csv", "summary.json"):
+            copy(TRACES / "m6-baseline" / name, target / "traces" / "m6-baseline" / name)
     sample_ids = {item.case_id for item in read_requests(DATASET / "sample_marketing_requests.csv")}
     # Keep the source fields and actual worked-sample rows without the forty
     # extra hard-benchmark cases in the same historical CSV.

@@ -477,6 +477,10 @@ def evaluate(request, raw_row, trace, raw_baseline, index):
                                       artwork=artwork)
         for error in verified.errors:
             first = error.casefold()
+            if first.startswith("creative clearance prohibits"):
+                code = "funds_blocked_ad" if first.endswith(": blocked") else "funds_unverified_ad"
+                verdict.flag("Decision", "FAIL", code, error)
+                continue
             if any(value in first for value in ("citation", "missing effective limit", "uncited", "unavailable at the cutoff")):
                 axis = "Evidence"
             elif first.startswith("(") or any(value in first for value in ("creative", "comparison", "proposed test", "metric pairs")):

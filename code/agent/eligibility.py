@@ -161,7 +161,7 @@ def frames_for(ad, artwork, windows):
                 timestamp = frame.get("frame_ms")
                 if type(timestamp) is not int or timestamp < 0:
                     continue
-                if ad["media_path"].lower().endswith(".mp4") and (not windows or not any(a <= timestamp < b for a, b in windows)):
+                if ad["media_path"].lower().endswith(".mp4") and windows and not any(a <= timestamp < b for a, b in windows):
                     continue
                 text = " ".join(frame.get("on_screen_text", []) + frame.get("visible_objects", []))
                 yield Evidence("served_artwork", ad["ad_id"], normalize(text), timestamp, ad["media_path"])

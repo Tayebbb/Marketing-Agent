@@ -122,7 +122,9 @@ def artwork_recommendation(request, funded, store, artifact, plan):
                     "reference": "Anchoring furniture keeps homes safer",
                     "proposed_change": "Keep the on-image safety headline and model-check caption. Test only the headline's typography.",
                 }
-            if re.search(r"first.flavor shot", request.question, re.I) and frame.frame_ms == 0:
+            # An asset frame can support eligibility without segment records. A new
+            # edit to the served opening needs a recorded opening delivery segment.
+            if windows and re.search(r"first.flavor shot", request.question, re.I) and frame.frame_ms == 0:
                 return frame, {
                     "ad_variant_id": metric.ad_id, "element": "Served artwork opening frame", "source_id": metric.ad_id,
                     "reference": frame.detail[:140].strip(),

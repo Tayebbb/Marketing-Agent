@@ -62,13 +62,23 @@ and drafts findings, with Astra available for escalation. The final
 allocation comes from the deterministic allocator after eligibility review.
 For legacy M3 reproduction, use `--mode baseline`. Live responses,
 observations and token charges can vary. The submitted result was rebuilt
-from preserved evidence and M6 used zero additional API calls.
+from preserved evidence. M6 and M6.1 used zero additional API calls.
 
 ## How evidence is used
 
 Catalog copy, served artwork observations, and dated signed clearance have
-distinct citation types. The latest applicable note controls, and a video
-frame must be within a visible delivery segment to establish clearance.
+distinct citation types. The latest applicable note controls. With segment
+records, only cached frames inside the cutoff-valid delivery windows qualify
+for review. Without segment records, cached frames are still inspectable as
+evidence of the asset's content. They cannot establish when that content was
+delivered, or establish clearance without the applicable client's evidence.
+Opening-edit recommendations tied to delivery still require a segment record.
+The eligibility lexicon is specific to the scored dataset. It matches known
+phrases in briefs and signed notes, plus a manually reviewed gallery. It can
+miss unfamiliar wording and details outside the sampled frames. Recognized
+mandatory requirements with insufficient evidence withhold spend, while an
+unfamiliar restriction may go unrecognized entirely. Review the rules and
+evidence before applying the allocator to a new campaign dataset.
 The independent verifier reloads case data from SQLite, reapplies the
 creative rules, and checks allocation, comparisons, and proposal arithmetic.
 Completed comparisons use cutoff-safe arm records. Findings distinguish
@@ -78,5 +88,5 @@ from the rollout balance.
 
 See [evaluation.md](evaluation/evaluation.md) for verdicts,
 [usage_report.md](evaluation/usage_report.md) for paid usage, and
-[allocation_changes.md](evaluation/allocation_changes.md) for every
-M5-to-M6 allocation change and its independent verifier result.
+[allocation_changes.md](evaluation/allocation_changes.md) for the allocation
+comparisons and independent verifier results.

@@ -1121,3 +1121,72 @@ rebuilt all 500 rows byte for byte, with SHA-256
 `0ea2d792dc8ca00f1c911b645fb50c6bbec5be52c7dfffb7058dd7ba2c970b74`.
 Fresh Responses or media observations can vary. The submission uses the saved
 tool results and replay rather than betting on a second model run.
+
+
+## M6 independent review (final) - findings and decision
+
+Verified directly from code, traces, datasets (no API calls, nothing modified).
+
+**Verdict: submission-ready. Optional M6.1 (offline, $0, <=1h) for one real artifact; otherwise freeze.**
+
+Findings
+- Archives: code.zip (653 files, no .env/.venv/dataset/sqlite, 0 secret hits, evaluation.md + usage_report.md present, output.csv sits at repo root as the contract requires), chat_transcript.zip (log.txt + agent-trace.zip), agent-trace.zip all valid. conformance: PASS 500 IDs. log.txt: 10 session starts, 44 dated entries.
+- chat_transcript.zip holds a log.txt SNAPSHOT that predates this turn's entry: re-zip after the final log append.
+- Restriction coverage: all 792 ad_limits reasons scanned. Generic templates (provisional/approved/signed clearance) are benign; every note naming a creative, crop, market or slot requirement on scored cases maps to a mandatory finding. No uncovered restrictive note found. Gate is sound for these 500 cases.
+- Generalization (honest): eligibility rules are a dataset-specific phrase lexicon plus one hand-reviewed gallery (ad_33). It will not generalize to unseen note wording. Unmatched mandatory-looking notes fail SAFE (unknown -> withhold) rather than fund. README must say this plainly; it is a scored-set solution, not a general classifier.
+- case_513 is correct, not a bug: ad_101 is cleared but fails the 8% secondary limit (8.91%); ad_102 is the oolong ad the note excludes. Unallocated $135 is right.
+- 21 cases withhold a limit-passing ad as unknown-mandatory. 18 are genuine evidence gaps (served art does not show the required element / copy-only). 3 cases (171, 581, 407; 4 ads) are an implementation artifact: frames_for() discards every frame of an .mp4 ad that has zero video_segment_metrics rows, so evidence is destroyed rather than judged. These are the only 4 cases leaving the whole budget unallocated (171, 407, 513, 581; 513 legitimate).
+- 57 reference gaps / 119 unpriced tests: not re-derived in full; they come from missing source rows or request text without prices (unavoidable) plus retrieval misses in M4. Not worth reruns; honest WARN.
+- PASS count is our own evaluator; the better-answer test is the official one: funded ads that pass eligibility + secondary limit, unfunded where unsupported. M6 improves this: 34 changes remove ads whose own notes blocked them.
+
+Decision
+- Freeze unless M6.1 is done. M6.1 = fix frames_for for windowless videos (use frame 0 / all frames as served evidence; windows only narrow when present), replay offline for affected cases, then add one mutation control that funds a blocked ad. Expected effect: <=3 cases change. Regression risk low; no API.
+- Do not rerun any model. Do not chase WARNs.
+
+## M6.1 implementation and freeze
+
+The video filter treated an empty list of cutoff-valid segment windows as a
+reason to discard every cached frame. Some delivered videos have an asset
+and a usable inspection but no `video_segment_metrics` rows. The filter now
+checks the timestamp against segment windows only when windows exist. It
+still requires the right asset and a valid timestamp. A frame without a
+segment can show what is in the asset, while claims about the delivery window
+and new editing advice for that delivered opening still need segment data.
+
+The final offline replay changed exactly three of 500 rows relative to
+`b6fefc8`, including the same three allocation records. Local frame review
+confirmed that the Red Bull cuts use the festive montage and show both product
+cans. Their approved messages come from the paired catalog copy. The observed
+artwork alone cannot establish the retailer message, actual stock, or the
+exact multipack offered. The Country Home asset shows play with the identified
+set. The alternative is the different Cozy Cottage product. The allocator
+continued to enforce the client's numerical constraints.
+
+| Case | M6 | M6.1 | Why the selected ad cleared |
+|---|---|---|---|
+| `case_171` | $145 unallocated | $145 to `ad_68` | The matched festive asset and caption use the requested weekend retailer availability message. Secondary rate 6.00%, limit 8%. |
+| `case_407` | $125 unallocated | $125 to `ad_51` | The asset identity, playset footage and caption match Country Home. Secondary rate 4.92%, limit 8%. |
+| `case_581` | $145 unallocated | $145 to `ad_67` | The matched festive asset and caption use the requested holiday get-together message. Secondary rate 5.00%, limit 8%. |
+
+The other Red Bull variant in each case stays unknown for its respective
+requirement, and both case warnings remain. Case 407 formerly had two unknown
+findings and now has one cleared and one blocked. Preliminary replay also
+surfaced optional edits in cases 100 and 195 with no delivery timing evidence.
+The final replay preserved their recommendations and allocations by continuing
+to require a delivery segment when proposing an edit to the served opening.
+All 497 other output rows matched the M6 snapshot exactly.
+
+The evaluator moved from 222 PASS, 278 WARN, and 0 FAIL to 223 PASS, 277 WARN,
+and 0 FAIL. Both verifiers accepted 500 of 500 rows. All 158 regression tests
+passed, including the empty-window and populated-window cases. The five prior
+seeded defects and a sixth control funding the blocked `ad_63` in `case_61`
+failed their intended checks. That mutation reuses a numerically valid M3
+allocation so the failure measures creative clearance.
+
+The offline CSV rebuild matched SHA-256
+`e07254c1deb51a1459d68a4178ce4d637fb8730d64d949c875c6cb08ad6a7082`.
+M6.1 made zero API calls, the scored ledger was byte-identical to M6, and
+development cost stayed at $32.47 ($15.31 for the scored M4 investigation).
+The README identifies the dataset-specific phrase rules and the risk that
+unfamiliar restrictions may go unrecognized. Mandatory clearance gaps still
+withhold spend. Freeze with the remaining evidence and pricing warnings visible.
