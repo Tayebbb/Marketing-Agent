@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .. import config
 from ..orchestrator import build_plan
+from ..replay import finalize_case
 from ..serialize import output_row, write_csv
 from ..trace import write_case_trace
 from .client import Responses
@@ -40,6 +41,8 @@ def run_agent(requests, store, directory, output, *, model, concurrency, budget,
     implementation = hashlib.sha256()
     for filename in ("client.py", "decisions.py", "loop.py", "tools.py", "vision.py"):
         implementation.update(Path(__file__).with_name(filename).read_bytes())
+    for filename in ("eligibility.py", "orchestrator.py", "replay.py", "reviewed_media.json", "verify.py", "verify_independent.py"):
+        implementation.update((Path(__file__).resolve().parents[1] / filename).read_bytes())
     version = implementation.hexdigest()
     briefs = load_briefs(store.directory / "campaign_briefs")
     checkpoints = directory / "checkpoints"
@@ -61,8 +64,11 @@ def run_agent(requests, store, directory, output, *, model, concurrency, budget,
             baseline, trace = build_plan(request, store)
             plan = run_case(request, store, baseline, trace, responses, decisions, briefs, calibration,
                             model=model, vision=vision)
+            row, trace = finalize_case(request, store, final_row({
+                "row": output_row(request, plan), "fallback": trace["used_baseline"],
+            }), trace)
             record = {
-                "key": key, "row": output_row(request, plan), "fallback": trace["used_baseline"],
+                "key": key, "row": row, "fallback": trace["used_baseline"],
                 "verifier_pass": trace["verifier"].ok and trace["independent_verifier"].ok,
                 "escalated": len(set(trace["agent_models"])) > 1, "disagreements": len(trace["disagreements"]),
                 "verified_test_inputs": len(trace["verified_test_inputs"]),
@@ -78,7 +84,7 @@ def run_agent(requests, store, directory, output, *, model, concurrency, budget,
             results = list(pool.map(execute, requests))
     if not all(record["verifier_pass"] for record in results):
         raise RuntimeError("One or more agent and fallback rows failed a deterministic verifier")
-    write_csv(output, (final_row(record) for record in results))
+    write_csv(output, (record["row"] for record in results))
     summary = {"cases": len(results), **{key: sum(record[key] for record in results)
                for key in ("fallback", "verifier_pass", "escalated", "disagreements", "verified_test_inputs")}}
     usage_path = directory / "usage.jsonl"

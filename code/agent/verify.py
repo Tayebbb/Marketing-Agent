@@ -13,6 +13,7 @@ def verify_plan(
     limits: dict[tuple[str, str], EffectiveLimit], source_dates: dict[str, date | None],
     policy: str, *, milestone: int = config.CURRENT_MILESTONE,
     observed_source_ids: set[str] | None = None,
+    clearance: dict | None = None,
 ) -> VerifyResult:
     errors = []
     valid_allocations = [
@@ -40,6 +41,8 @@ def verify_plan(
         scope = snapshot.scopes.get(allocation.scope_id)
         ad = store.ads.get(allocation.ad_id)
         metric = by_pair.get(key)
+        if clearance and key in clearance and not clearance[key].permits_spend:
+            errors.append(f"Creative clearance prohibits allocation {key}: {clearance[key].status}")
         if scope is None or not scope.eligible or scope.case_id != request.case_id:
             errors.append(f"Ineligible allocation {key}")
         if ad is None or ad["ad_source"] != "campaign" or ad["campaign_id"] != request.campaign_id:

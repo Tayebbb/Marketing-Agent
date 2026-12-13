@@ -30,15 +30,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=("baseline", "agent"), help="Use baseline or agent mode (default agent)")
     parser.add_argument("--model", choices=(config.RESPONSES_MODEL, config.ESCALATION_MODEL), default=config.RESPONSES_MODEL)
     parser.add_argument("--concurrency", type=int, default=8)
-    parser.add_argument("--budget-usd", type=float, default=150)
+    parser.add_argument("--budget-usd", type=float, default=5)
     parser.add_argument("--no-vision", action="store_true")
+    replay = parser.add_mutually_exclusive_group()
+    replay.add_argument("--from-traces", type=Path, help="Rebuild the verified CSV from the final trace manifest")
+    replay.add_argument("--repair-from-traces", type=Path, help="Apply M6 eligibility to saved M4 case traces offline")
     parser.add_argument("--run-id", type=safe_id,
                         default=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
     parser.add_argument("--constraint-coverage", action="store_true",
                         help="Audit question and limit-note templates and write a JSON report")
     args = parser.parse_args(argv)
-    if args.concurrency < 1 or not 0 < args.budget_usd <= 150:
-        parser.error("Concurrency must be positive and the per-run budget must be in (0, 150].")
+    if args.concurrency < 1 or not 0 < args.budget_usd <= 5:
+        parser.error("Concurrency must be positive and the live M6 budget must be in (0, 5].")
     if args.no_llm and args.mode == "agent":
         parser.error("--no-llm cannot be used with --mode agent")
     mode = args.mode or ("baseline" if args.no_llm else "agent")
@@ -46,6 +49,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("Output must be outside the supplied dataset")
     if args.output.resolve() == args.input.resolve():
         parser.error("Output cannot overwrite the request input")
+    if args.from_traces:
+        from agent.replay import from_traces
+        from_traces(args.from_traces, args.output)
+        return 0
     started = perf_counter()
     requests = read_requests(args.input)
     ids = {request.case_id for request in requests}
@@ -72,11 +79,20 @@ def main(argv: list[str] | None = None) -> int:
         return int(report["unparsed_rule_like_count"] > 0)
 
     store = EvidenceStore(database)
+    if args.repair_from_traces:
+        from agent.replay import replay_saved
+        target = config.TRACE_DIR / args.run_id
+        if target.resolve() == args.repair_from_traces.resolve():
+            parser.error("The repaired trace directory must differ from the preserved source")
+        replay_saved(requests, store, args.repair_from_traces, target, args.output)
+        return 0
     if mode == "agent":
         from agent.llm.run import run_agent
 
         for request in requests:
             safe_id(request.case_id)
+        if len(requests) > 25:
+            parser.error("Live M6 mode accepts up to 25 explicitly selected cases. Use --repair-from-traces for the full set.")
         return run_agent(requests, store, config.TRACE_DIR / args.run_id, args.output,
                          model=args.model, concurrency=args.concurrency, budget=args.budget_usd,
                          inspect_media=not args.no_vision)

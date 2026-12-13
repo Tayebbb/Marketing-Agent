@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 VERDICT = re.compile(r"^\| (case_\d+) \| (PASS|WARN|FAIL) \| (PASS|WARN|FAIL) \| "
                      r"(PASS|WARN|FAIL) \| (PASS|WARN|FAIL) \| [^|]+ \| .+ \|$", re.M)
 EXCLUDED = {".venv", "venv", ".git", "dataset", "node_modules", "__pycache__", ".pytest_cache",
-            ".mypy_cache", ".ruff_cache", ".vscode", ".idea", "build", "dist", "output.csv", "log.txt"}
+            ".mypy_cache", ".ruff_cache", ".vscode", ".idea", "build", "dist", "output.csv", "log.txt", "auth.json"}
 SECRET = re.compile(rb"sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{28,}|gh[pousr]_[A-Za-z0-9]{30,}|"
                     rb"github_pat_[A-Za-z0-9_]{35,}|-----BEGIN (?:OPENSSH|RSA|EC|DSA|ENCRYPTED) PRIVATE KEY-----")
 
@@ -48,6 +48,9 @@ def coverage_errors(actual, expected, label):
 
 
 def trace_errors(names, expected):
+    names = list(names)
+    if any("m6-final" in PurePosixPath(name).parts for name in names):
+        names = [name for name in names if "m6-final" in PurePosixPath(name).parts]
     traces = Counter(PurePosixPath(name).stem for name in names
                      if re.fullmatch(r"case_\d+\.json", PurePosixPath(name).name)
                      and "first-pass-comparison-fallbacks" not in PurePosixPath(name).parts
@@ -107,7 +110,7 @@ def check_code_layout(names, read_bytes, expected):
                 path.suffix.lower() in (".zip", ".7z", ".tar", ".gz", ".pyc", ".sqlite")):
             errors.append(f"Excluded path in code artifacts {name}")
             continue
-        if path.suffix.lower() in (".py", ".md", ".json", ".jsonl", ".txt", ".toml", ".yaml", ".yml", ".ini"):
+        if path.suffix.lower() in (".py", ".md", ".json", ".jsonl", ".txt", ".toml", ".yaml", ".yml", ".ini", ".csv"):
             data = read_bytes(name)
             if SECRET.search(data):
                 errors.append(f"Possible credential in {name}")
@@ -136,7 +139,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=ROOT / "dataset" / "marketing_requests.csv")
     parser.add_argument("--output", type=Path, default=ROOT / "output.csv")
-    parser.add_argument("--traces", type=Path, default=ROOT / "code" / "traces" / "m4-scored")
+    traces = ROOT / "code" / "traces"
+    parser.add_argument("--traces", type=Path, default=traces / ("m6-final" if (traces / "m6-final" / "manifest.json").is_file()
+                                                                 else "m4-scored"))
     parser.add_argument("--evaluation", type=Path, default=Path(__file__).with_name("evaluation.md"))
     parser.add_argument("--usage", type=Path, default=Path(__file__).with_name("usage_report.md"))
     parser.add_argument("--stage", type=Path)
@@ -163,6 +168,14 @@ def main(argv=None):
                     with zipfile.ZipFile(io.BytesIO(archive.read("agent-trace.zip"))) as inner:
                         if not inner.infolist():
                             errors.append("Agent trace ZIP is empty")
+                        for name in inner.namelist():
+                            path = PurePosixPath(name)
+                            if (path.is_absolute() or ".." in path.parts or "\\" in name or ":" in name
+                                    or len(path.parts) < 3 or path.parts[0] != "agent-trace" or path.suffix != ".jsonl"):
+                                errors.append(f"Unexpected development trace path {name}")
+                                continue
+                            if SECRET.search(inner.read(name)):
+                                errors.append(f"Possible credential in development trace {name}")
     except (ValueError, OSError, zipfile.BadZipFile) as exc:
         errors.append(f"Unable to inspect requested packaging ({exc})")
     for error in errors:

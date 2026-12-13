@@ -34,7 +34,12 @@
 | m4-benchmark-astra | 477 | $8.881891 | $8.881891 |
 | m4-benchmark-sol | 713 | $6.898374 | $6.898374 |
 | m4-media-benchmark | 100 | $0.606801 | $0.606801 |
-| m4-scored | 2,973 | $15.311994 | $15.311994 |
+| m6-final | 2,973 | $15.311994 | $15.311994 |
 | All M4 development, including scored | 4,466 | $32.474409 | $32.419534 |
 
 The scored run was $15.31. Other M4 work was $17.16. The accumulated cost was $32.47. Earlier smoke and judge rows used the general input rate for some Responses cache writes. Repricing the recorded token categories reconciles the difference without modifying the raw logs.
+
+## M6 final output
+
+M6 reconstructed the final plan offline from the preserved m4-scored traces. It made 0 additional API calls and spent $0.00. The paid ledger above belongs to the archived investigation and is included once.
+Cumulative development spend through M6 was $32.47.

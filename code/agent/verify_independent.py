@@ -1,5 +1,6 @@
 """Recompute the decision from read-only SQLite and compare it with the proposed plan."""
 
+import re
 import sqlite3
 from collections import Counter, defaultdict
 from contextlib import closing
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from .constraints import parse_limit_note, parse_question
 from .config import CURRENT_MILESTONE
+from .eligibility import eligible, verify_artwork_reference
 from .models import ConstraintKind as Kind
 from .models import Plan, Request, SecondaryBound, VerifyResult
 from .serialize import comparison_finding, usd
@@ -190,6 +192,7 @@ def recompute_metric(
 def verify_independent(
     request: Request, plan: Plan, directory: Path, *, policy: str = "uncapped",
     milestone: int = CURRENT_MILESTONE, observed_source_ids: set[str] | None = None,
+    artwork: list[dict] | None = None,
 ) -> VerifyResult:
     errors = []
     warnings = []
@@ -203,10 +206,23 @@ def verify_independent(
         directives[item.kind].append(item.params)
     with closing(open_snapshot(directory)) as connection:
         groups, scopes, limits = read_snapshot(connection, request)
+        clearance, catalog, windows = independent_clearance(connection, request, groups, artwork) if artwork is not None else ({}, {}, {})
         check_citations(connection, request, plan, limits, errors)
+        if artwork is not None:
+            for allocation in plan.allocations:
+                pair = allocation.scope_id, allocation.ad_id
+                finding = clearance.get(pair)
+                if finding and not finding.permits_spend:
+                    errors.append(f"Creative clearance prohibits allocation {pair}: {finding.status}")
+                if finding and finding.permits_spend and finding.condition and finding.condition not in plan.rationale:
+                    errors.append(f"Required creative condition omitted for {pair}")
+            for finding in clearance.values():
+                if finding.mandatory and any(source.reference() not in plan.evidence_refs for source in finding.evidence):
+                    errors.append(f"Missing typed creative evidence for {finding.requirement}")
         if milestone >= 3:
             check_m3_outputs(connection, request, plan, groups, scopes, limits, directives, policy, errors,
-                             retrieved_source_ids=observed_source_ids)
+                             retrieved_source_ids=observed_source_ids, artwork=artwork,
+                             catalog=catalog, windows=windows)
         extra_clearances = {
             pair: check_extra_audits(
                 connection, request, plan, records, directives[Kind.ADDITIONAL_SECONDARY_LIMIT], errors,
@@ -286,6 +302,8 @@ def verify_independent(
             request, deliveries, cap, margin, min_confirmed, secondary_floor, bounded.get(pair),
         )
         expected[pair]["fundable"] = expected[pair]["fundable"] and extra_clearances[pair]
+        if pair in clearance and not clearance[pair].permits_spend:
+            expected[pair]["fundable"] = False
 
     observed = {(metric.scope_id, metric.ad_id): metric for metric in plan.metrics}
     if expected.keys() != observed.keys() or len(observed) != len(plan.metrics):
@@ -333,8 +351,27 @@ SOURCE_TABLES = {
 }
 
 
+def independent_clearance(connection, request, groups, artwork):
+    results, catalog, windows = {}, {}, defaultdict(list)
+    cutoff = request.as_of.isoformat()
+    for (scope, ad), deliveries in groups.items():
+        catalog[ad] = dict(connection.execute("SELECT * FROM ads WHERE ad_id = ?", (ad,)).fetchone())
+        notes = connection.execute(
+            "SELECT * FROM ad_limits WHERE scope_id = ? AND ad_id = ? AND reported_on <= ? AND effective_on <= ?",
+            (scope, ad, cutoff, cutoff),
+        ).fetchall()
+        pair_windows = [tuple(row) for delivery in deliveries for row in connection.execute(
+            "SELECT segment_start_ms, segment_end_ms FROM video_segment_metrics WHERE delivery_id = ? AND reported_on <= ?",
+            (delivery["delivery_id"], cutoff),
+        )]
+        windows[ad].extend(pair_windows)
+        results[scope, ad] = eligible(request, {"scope_id": scope, "eligible": True},
+                                      catalog[ad], notes, artwork, pair_windows)
+    return results, catalog, windows
+
+
 def check_m3_outputs(connection, request, plan, groups, scopes, limits, directives, policy, errors,
-                     *, retrieved_source_ids=None):
+                     *, retrieved_source_ids=None, artwork=None, catalog=None, windows=None):
     cited = {ref.get("source_id") for ref in plan.evidence_refs if isinstance(ref, dict)}
     if not isinstance(plan.comparisons, list) or not isinstance(plan.creative_recs, list):
         return
@@ -349,7 +386,8 @@ def check_m3_outputs(connection, request, plan, groups, scopes, limits, directiv
         all(count == 0 for count in observed)
         for key, deliveries in groups.items()
     )
-    if plan.creative_recs and (not CREATIVE_ASK.search(request.question) or not qualifying_zero):
+    requested_artwork = artwork is not None and re.search(r"artwork|creative|footage|opening|first.flavor", request.question, re.I)
+    if plan.creative_recs and (not (CREATIVE_ASK.search(request.question) or requested_artwork) or not qualifying_zero):
         errors.append("Creative output lacks a request trigger")
     seen = set()
     for comparison in plan.comparisons:
@@ -376,10 +414,23 @@ def check_m3_outputs(connection, request, plan, groups, scopes, limits, directiv
                 errors.append("Duplicate proposed test")
             seen.add(None)
             check_proposal(request, plan.unallocated_cents, comparison, notes, cited, errors)
+            if artwork is not None and re.search(r"isolated first.flavo[u]?r shot", request.question, re.I):
+                arms_text = " ".join(comparison.get("arms", ()))
+                if comparison.get("varied") != ["First-flavor shot"] or not (
+                    re.search(r"opening|shot|frame", arms_text, re.I)
+                    and re.search(r"flavou?r|wrapper", arms_text, re.I)
+                ):
+                    errors.append("Proposed test must isolate the requested first-flavor shot")
         else:
             errors.append("Invalid comparison status or ID")
     for recommendation in plan.creative_recs:
-        check_creative(connection, request, recommendation, cited, errors)
+        if artwork is not None and recommendation.get("element", "").startswith("Served artwork"):
+            ad = recommendation.get("ad_variant_id")
+            if ad not in catalog or not verify_artwork_reference(
+                    recommendation, plan.evidence_refs, catalog[ad], artwork, windows.get(ad, [])):
+                errors.append(f"Served artwork reference is unverified for {ad}")
+        else:
+            check_creative(connection, request, recommendation, cited, errors)
 
 
 def check_creative(connection, request, item, cited, errors):
@@ -598,6 +649,12 @@ def check_citations(connection, request, plan, effective_limits, errors) -> None
         cited.add(source_id)
         if source_id == request.case_id:
             continue
+        detail = ref.get("detail", "")
+        if isinstance(detail, str) and (
+            detail.startswith("[signed_clearance]") and not source_id.startswith("ad-limit_")
+            or detail.startswith(("[served_artwork]", "[catalog_copy]")) and not source_id.startswith("ad_")
+        ):
+            errors.append(f"Typed evidence kind does not match citation {source_id}")
         source = SOURCE_TABLES.get(source_id.split("_", 1)[0])
         if source is None:
             errors.append(f"Unknown citation {source_id}")

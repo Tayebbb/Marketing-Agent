@@ -24,7 +24,7 @@ def final_draft(trace):
 
 
 def reusable_answers(trace, row, checkpoint, cache_dir):
-    if trace.get("used_baseline"):
+    if trace.get("used_baseline") or trace.get("m6_prior_fallback"):
         return {}, "rejected draft"
     review = trace.get("semantic_checks", {})
     checks = review.get("checks", {})
@@ -50,7 +50,10 @@ def reusable_answers(trace, row, checkpoint, cache_dir):
         if any(comparison["comparison_id"] == item.get("comparison_id") and comparison["finding"] == item.get("finding")
                for item in row["comparisons_json"]):
             matches.add(f"claim_support.comparison.{index}")
-    if checkpoint and json.loads(checkpoint["row"][5]) == row["comparisons_json"]:
+    prior_comparisons = trace.get("m6_prior_comparisons")
+    if prior_comparisons is None and checkpoint:
+        prior_comparisons = json.loads(checkpoint["row"][5])
+    if prior_comparisons == row["comparisons_json"]:
         matches.update(name for name in checks.keys() | disk.keys() if name.startswith("test_fit."))
     answers = {}
     for name in sorted(matches & (checks.keys() | disk.keys())):

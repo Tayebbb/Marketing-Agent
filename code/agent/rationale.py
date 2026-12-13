@@ -20,6 +20,8 @@ EXCLUSIONS = {
     "zero_cap": "zero booking capacity",
     "zero_historical_spend": "zero historical spend",
     "nonpositive_net_value": "nonpositive net value",
+    "creative_blocked": "a blocking creative restriction",
+    "creative_unknown": "mandatory creative clearance not established",
 }
 
 

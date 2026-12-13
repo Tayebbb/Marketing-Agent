@@ -1,4 +1,4 @@
-"""Run the M5 evaluator with no API calls unless explicitly requested."""
+"""Evaluate a saved run with no API calls unless explicitly requested."""
 
 import argparse
 import json
@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agent.db import read_requests
 from evaluation.audit import EvidenceIndex, evaluate, load_json, metric_pair, parse_row, read_csv, tool_payloads
 from evaluation.mutations import run_mutations
-from evaluation.reports import delta_counts, delta_rows, evaluation_report, usage_report
+from evaluation.reports import allocation_report, delta_counts, delta_rows, evaluation_report, usage_report
 from evaluation.semantic import LIMIT, apply_semantic, fill_gaps, final_draft, gap_review, reusable_answers
 
 CODE = Path(__file__).resolve().parents[1]
@@ -97,7 +97,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", type=Path, default=ROOT / "dataset")
     parser.add_argument("--output", type=Path, default=ROOT / "output.csv")
-    parser.add_argument("--traces", type=Path, default=CODE / "traces" / "m4-scored")
+    final = CODE / "traces" / "m6-final"
+    parser.add_argument("--traces", type=Path, default=final if (final / "manifest.json").is_file()
+                        else CODE / "traces" / "m4-scored")
     parser.add_argument("--baseline", type=Path, default=CODE / "traces" / "m3-baseline" / "output.csv")
     parser.add_argument("--reports", type=Path, default=EVAL)
     parser.add_argument("--semantic-gaps", action="store_true")
@@ -109,7 +111,7 @@ def main(argv=None):
     ids = [req.case_id for req in requests]
     after, before = read_csv(args.output), read_csv(args.baseline)
     if len(ids) != len(set(ids)) or set(ids) != after.keys() or set(ids) != before.keys():
-        parser.error("Scored input, M3 and M4 must cover the same unique case IDs")
+        parser.error("Scored input, M3 and the final run must cover the same unique case IDs")
     try:
         traces = read_traces(args.traces, ids)
     except FileNotFoundError as exc:
@@ -184,11 +186,18 @@ def main(argv=None):
     usage, costs = usage_report(args.traces, traces)
     summary["costs"] = costs
     args.reports.mkdir(parents=True, exist_ok=True)
+    changes = args.traces / "allocation_changes.json"
+    prior_path = args.traces.parent / "m5-baseline" / "summary.json"
+    prior = load_json(prior_path) if changes.is_file() and prior_path.is_file() else None
     (args.reports / "evaluation.md").write_text(
-        evaluation_report(verdicts, summary["delta"], falls, samples, stats, mutations), encoding="utf-8", newline="\n",
+        evaluation_report(verdicts, summary["delta"], falls, samples, stats, mutations, prior=prior),
+        encoding="utf-8", newline="\n",
     )
     (args.reports / "usage_report.md").write_text(usage, encoding="utf-8", newline="\n")
-    audit_dir = args.traces.parent / "m5-evaluation"
+    if changes.is_file():
+        (args.reports / "allocation_changes.md").write_text(allocation_report(load_json(changes)),
+                                                          encoding="utf-8", newline="\n")
+    audit_dir = args.traces.parent / ("m6-evaluation" if changes.is_file() else "m5-evaluation")
     audit_dir.mkdir(parents=True, exist_ok=True)
     (audit_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
                                             encoding="utf-8", newline="\n")

@@ -1046,3 +1046,78 @@ cases against the same M5 audit after making those changes.
 **Cost stance.** $32.47 is spent. Fixes are offline first. Only cases that need new reasoning are rerun, capped at 25 cases and $5, with no full rerun. The evaluator is re-run on the final output and the M5 results are kept for an honest before/after.
 
 **Trade-off to state if asked.** A blocked-ad exclusion reduces spend on the ad with the better cost per outcome in some cases (case_93: $7.04 vs $9.51). That is intended: compliance with the client's signed requirement outranks the primary metric.
+
+## M6 implementation and results
+
+The numeric allocator received fundable candidates before the model read the
+creative brief, signed notes and placement artwork. M6 moves that evidence into
+candidate eligibility before the allocator selects a pair. Eligibility records
+store the request requirement, the latest applicable signed note, and the
+matching or conflicting facts from catalog copy and cached frames. Dated notes,
+captions and timestamped artwork have distinct output reference prefixes.
+The gallery checks bind local observations to the original assets by hash.
+Video clearance uses observations inside visible delivery segments as of the
+request cutoff. An explicit approval requirement with incomplete evidence
+blocks spend and appears in `traces/m6-final/clearance_review.json` for Copilot.
+Optional uncertainty may allow spend only with a specific safe condition.
+
+M6 replayed the saved M4 tool results and reviewed local gallery assets offline.
+The allocator recomputed each rollout under the checked constraints. The
+independent verifier loaded raw notes, ads and segment records through a
+read-only SQL path, reapplied the shared creative rules, and checked the result
+against eligible candidates, dates, evidence types and test constraints.
+Both verifiers accepted all 500 rows. All 16 funded holds found in M5 changed,
+plus 18 other cases caught by the expanded gate. The final allocations left
+$675 more unallocated. The [allocation report](evaluation/allocation_changes.md)
+gives the old and new amounts, reasons, source IDs and independent outcomes.
+Of 145 mandatory pair findings, 64 cleared, 57 were blocked and 24 had
+insufficient evidence, reported in the final evaluator as warnings on 21 cases.
+
+`case_52` had rejected the crop note as a source for caption wording.
+The repaired row separates the caption and artwork from the signed top-76%
+crop requirement. The signed crop is a condition on the booked render. The
+historical comparison remains an arm-level result. The follow-up uses the same
+crop across arms and separates open-QR refills and duplicate receipts.
+`case_100` had validated a caption edit against the wrong test question.
+It keeps the two approved market allocations and isolates the first identifiable
+flavor shot on the commuter opening, with unchanged caption and later footage.
+The test remains pending approval. `case_305` had treated the on-image
+safety headline as catalog copy. It now cites the cached delivered headline,
+the separately recorded model-check caption and the signed slot restriction.
+The approved artwork stays in the rollout, and the pending test changes
+typography only. All three repaired rows passed both verifiers offline.
+
+| Audit | PASS | WARN | FAIL |
+|---|---:|---:|---:|
+| Frozen M5, applied to M4 output | 139 | 342 | 19 |
+| M6 final | 222 | 278 | 0 |
+
+The evaluator promoted retrieved inline IDs into formal references. The 172
+inline-only flags are gone, and direct citations increased from 6,097 to 6,198
+while the 16 inherited M3 cites stayed visible. A narrow numerical allowlist
+now recomputes pooled rates, projected outcomes and comparison deltas from
+trusted operands. Reconciliation flags moved from 25 to 21. Cached
+contradictions were retired or replaced with recomputed terms. Cached Luna
+answers apply only when the shipped claim or design still matches the reviewed
+item. The final audit reused 2,150 judgments across 485 cases and left the
+optional semantic-gap mode off. Lower semantic coverage after edits means that
+the changed wording did not inherit a verdict earned by an earlier draft.
+
+Warnings still include 57 requested-reference gaps, 21 mandatory-clearance
+cases, 21 unreconciled numbers, 85 advisory test-fit flags and 212 advisory
+claim-support flags. These are issue occurrences and can overlap. The evaluator
+also records two missing tests and one catalog reference used for a visual
+claim. There are 119 unpriced proposals. The highest-value follow-ups are the
+missing peer deliveries, exact approvals and test quotes. Shared creative rule
+interpretation, incomplete frame coverage and bounded text patterns limit what
+the verifier and evaluator can establish. The 37 sample allocations and 540
+metric values matched. The five earlier seeded defects still failed and the
+added blocked-ad mutation was rejected. The complete suite passed 156 tests.
+
+The scored ledger covers $15.31 and 2,973 calls. Development cost remained
+$32.47. M6 made zero API calls. The final traces store the verified row and
+the manifest pins file order and SHA-256. The archive's offline command
+rebuilt all 500 rows byte for byte, with SHA-256
+`0ea2d792dc8ca00f1c911b645fb50c6bbec5be52c7dfffb7058dd7ba2c970b74`.
+Fresh Responses or media observations can vary. The submission uses the saved
+tool results and replay rather than betting on a second model run.

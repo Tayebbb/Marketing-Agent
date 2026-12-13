@@ -7,6 +7,7 @@ from . import config
 from .allocator import allocate, allocate_portfolio, booking_value, projected_outcomes
 from .constraints import booking_rules, parse_limit_note, parse_question, value_override
 from .db import to_cents
+from .eligibility import findings, requested_test
 from .evidence import EvidenceStore, Snapshot, build_candidates, latest_visible
 from .limits import pair_cap, scope_room, select_effective_limit
 from .m3 import add_m3
@@ -20,9 +21,15 @@ from .verify_independent import verify_independent
 
 def build_plan(
     request: Request, store: EvidenceStore, *, null_scope_cap_policy: str | None = None,
+    artwork: list[dict] | None = None,
 ) -> tuple[Plan, dict]:
     policy = config.NULL_SCOPE_CAP_POLICY if null_scope_cap_policy is None else null_scope_cap_policy
     snapshot = build_candidates(request, store)
+    clearance = findings(
+        request, snapshot.candidates, {key: {"scope_id": key, "eligible": scope.eligible}
+                                       for key, scope in snapshot.scopes.items()},
+        store.ads, store.limits, store.segments, artwork,
+    ) if artwork is not None else {}
     rooms = {
         key: scope_room(scope, request.budget_cents, policy)
         for key, scope in snapshot.scopes.items()
@@ -79,6 +86,8 @@ def build_plan(
             ) > audit.params["max_count"]:
                 if metric.fundable:
                     metric = replace(metric, fundable=False, exclusion_reason="separate_audit_failed")
+        if key in clearance and not clearance[key].permits_spend:
+            metric = replace(metric, fundable=False, exclusion_reason=f"creative_{clearance[key].status}")
         metrics.append(metric)
 
     rules = booking_rules(request, set(limits), directives)
@@ -90,6 +99,14 @@ def build_plan(
     else:
         allocations = allocate(request, metrics, rooms, decisions=allocator_decisions, rules=rules)
     references, source_dates = cite_evidence(request, snapshot, limit_decisions, null_scopes)
+    for result in clearance.values():
+        if not result.mandatory:
+            continue
+        for source in result.evidence:
+            reference = source.reference()
+            if reference not in references:
+                references.append(reference)
+            source_dates.setdefault(source.source_id, None)
     for source_id, (name, report) in sorted(extra_reports.items()):
         if source_id not in source_dates:
             references.append({
@@ -119,7 +136,16 @@ def build_plan(
     plan = replace(plan, rationale=" ".join([build_rationale(request, plan, policy, limits), *strategy]))
     if config.CURRENT_MILESTONE >= 3:
         plan = add_m3(request, plan, snapshot, store, directives, limit_decisions, source_dates, rooms)
-    verdict = verify_plan(request, plan, snapshot, store, limits, source_dates, policy)
+    if artwork is not None:
+        conditions = [
+            f"For {item.ad_id} in {item.scope_id}, "
+            f"{clearance[item.scope_id, item.ad_id].condition}"
+            for item in plan.allocations if clearance[item.scope_id, item.ad_id].condition
+        ]
+        plan = replace(plan, rationale=" ".join([plan.rationale, *conditions]),
+                       comparisons=[requested_test(request, item) if item.get("status") == "proposed" else item
+                                    for item in plan.comparisons])
+    verdict = verify_plan(request, plan, snapshot, store, limits, source_dates, policy, clearance=clearance)
     original_verdict = verdict
     tools = ["build_candidates", "parse_question", "select_effective_limit", "parse_limit_note",
              "compute_metrics", "allocate",
@@ -131,10 +157,10 @@ def build_plan(
             flags=[*plan.flags, "verification_failed"],
         )
         plan = replace(plan, rationale=build_rationale(request, plan, policy, limits))
-        verdict = verify_plan(request, plan, snapshot, store, limits, source_dates, policy)
+        verdict = verify_plan(request, plan, snapshot, store, limits, source_dates, policy, clearance=clearance)
         tools.extend(["conservative_fallback", "build_rationale", "verify_plan"])
     independent_verdict = verify_independent(
-        request, plan, store.directory, policy=policy, milestone=config.CURRENT_MILESTONE,
+        request, plan, store.directory, policy=policy, milestone=config.CURRENT_MILESTONE, artwork=artwork,
     )
     tools.append("verify_independent")
 
@@ -179,6 +205,9 @@ def build_plan(
         "independent_verifier": independent_verdict,
         "usage": {"model_calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0},
     }
+    if artwork is not None:
+        trace["eligibility"] = [{"scope_id": scope, "ad_id": ad, "finding": result}
+                                for (scope, ad), result in clearance.items()]
     return plan, trace
 
 

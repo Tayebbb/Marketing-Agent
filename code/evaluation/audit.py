@@ -10,8 +10,11 @@ from fractions import Fraction
 from types import SimpleNamespace
 
 from agent.db import Database, to_cents
+from agent.eligibility import artwork_from_trace, reviewed_gallery
 from agent.models import Allocation, Plan, SecondaryBound
 from agent.verify_independent import open_snapshot, read_snapshot, verify_independent
+
+from .derived import derived_values
 
 AXES = ("Evidence", "Reasoning", "Decision")
 HEADER = ("case_id", "allocations_json", "unallocated_budget_usd", "decision_metrics_json",
@@ -356,8 +359,12 @@ def audit_reasoning(request, row, baseline, tools, index, media, cites, retrieve
     # Only amounts and percentages are checked mechanically here. Dates, timestamps,
     # rates computed from named counts, and qualitative claims are accounted for separately.
     novel = set()
+    dollars, percentages = derived_values(request, row, index)
     for match in NUMBER.finditer(SOURCE_ID.sub("", rationale_suffix)):
-        if ("$" in match[0] or match[2]) and not any(abs(literal_amounts(match[0])[0] - n) <= 0.05 for n in allowed):
+        unit_values = dollars if "$" in match[0] else percentages
+        if ("$" in match[0] or match[2]) and not any(
+            abs(literal_amounts(match[0])[0] - n) <= 0.05 for n in allowed | unit_values
+        ):
             novel.add(match[0].strip())
     if novel:
         verdict.flag("Reasoning", "WARN", "unreconciled_rationale_number",
@@ -440,6 +447,15 @@ def evaluate(request, raw_row, trace, raw_baseline, index):
         with closing(open_snapshot(index.directory)) as connection:
             groups, scopes, limits = read_snapshot(connection, request)
         tools = tool_payloads(trace)
+        artwork = trace.get("m6_artwork")
+        if artwork is not None:
+            reconstructed = artwork_from_trace(trace)
+            for ad in sorted({item.ad_id for item in metrics}):
+                catalog = index.records.get(ad, {})
+                if "\n" in (catalog.get("media_path") or ""):
+                    reconstructed.extend(reviewed_gallery(catalog, index.directory))
+            if reconstructed != artwork:
+                verdict.flag("Evidence", "FAIL", "artwork_provenance", "Clearance evidence does not match the preserved case observations")
         cites, retrieved, media = audit_evidence(request, row, tools, baseline, groups, scopes, limits, index, verdict)
         if sorted(row["decision_metrics_json"], key=metric_pair) != sorted(
                 (csv_metric(request, metric) for metric in metrics), key=metric_pair):
@@ -457,7 +473,8 @@ def evaluate(request, raw_row, trace, raw_baseline, index):
                 sum(item.cents for item in allocations) + plan.unallocated_cents != request.budget_cents):
             verdict.flag("Decision", "FAIL", "budget_balance", "Rollout amounts and unallocated balance do not reconcile")
         verified = verify_independent(request, plan, index.directory,
-                                      observed_source_ids=retrieved | cite_ids(baseline["evidence_refs_json"]))
+                                      observed_source_ids=retrieved | cite_ids(baseline["evidence_refs_json"]),
+                                      artwork=artwork)
         for error in verified.errors:
             first = error.casefold()
             if any(value in first for value in ("citation", "missing effective limit", "uncited", "unavailable at the cutoff")):
@@ -470,6 +487,10 @@ def evaluate(request, raw_row, trace, raw_baseline, index):
         for warning in verified.warnings:
             verdict.flag("Decision", "WARN", "independent_coverage", warning)
         audit_reasoning(request, row, baseline, tools, index, media, cites, retrieved, limits, verdict)
+        unknown = [item for item in trace.get("m6_eligibility", []) if item.get("mandatory") and item["status"] == "unknown"]
+        if unknown:
+            verdict.flag("Decision", "WARN", "mandatory_clearance_unknown",
+                         f"Withheld {len(unknown)} candidate(s) pending mandatory clearance")
         if trace.get("used_baseline"):
             verdict.flag("Reasoning", "WARN", "baseline_fallback", "The shipped row is the M3 fallback after an unsuccessful repair")
     except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError) as exc:
