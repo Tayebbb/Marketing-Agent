@@ -12,7 +12,7 @@ from agent.trace import encode_trace_value
 from evaluation.audit import EvidenceIndex, Verdict, audit_rollout_consistency
 from evaluation.conformance import check_code_layout, report_errors
 from evaluation.mutations import run_mutations
-from evaluation.reports import token_cost
+from evaluation.reports import token_cost, usage_report
 from evaluation.semantic import fill_gaps, reusable_answers
 
 
@@ -31,6 +31,42 @@ def test_real_row_mutations(evidence_store):
     assert result["control_verdict"] == "PASS"
     assert len(result["mutations"]) == 5
     assert all(item["caught"] for item in result["mutations"])
+
+
+def test_offline_row_mutations_do_not_require_agent_tool_calls(evidence_store):
+    req = next(row for row in read_requests(config.DEFAULT_INPUT) if row.case_id == "case_37")
+    plan, trace = build_plan(req, evidence_store)
+    trace = json.loads(json.dumps(trace, default=encode_trace_value))
+    row = dict(zip(HEADER, map(str, output_row(req, plan))))
+    result = run_mutations(req, row, trace, row, EvidenceIndex(config.DATASET))
+    assert result["control_verdict"] != "FAIL"
+    assert all(item["caught"] for item in result["mutations"])
+
+
+def test_usage_report_handles_deterministic_runs_without_a_provider_ledger(tmp_path):
+    trace_dir = tmp_path / "traces"
+    trace_dir.mkdir()
+    report, costs = usage_report(trace_dir, {"case_01": {"usage": {"model_calls": 0}}})
+    assert "Deterministic offline run" in report
+    assert "made no remote model calls" in report
+    assert costs == {"scored": "0", "development": "0"}
+
+
+def test_usage_report_attributes_replayed_ledger_to_its_original_run(tmp_path):
+    trace_dir = tmp_path / "m7-replay"
+    trace_dir.mkdir()
+    (trace_dir / "usage.jsonl").write_text(json.dumps({
+        "model": "gpt-6.2-sol", "purpose": "orchestration",
+        "input_tokens": 10, "output_tokens": 5, "cost_usd": 0.00001, "latency_ms": 100,
+    }) + "\n", encoding="utf-8")
+    (trace_dir / "m6_run.json").write_text(json.dumps({
+        "stage": "M7", "source": "m4-scored", "model_calls": 0, "cost_usd": 0,
+        "paid_ledger_seconds": None,
+    }), encoding="utf-8")
+    report, _ = usage_report(trace_dir, {"case_01": {"usage": {"model_calls": 0}}}, final_stage="M7")
+    assert "m4-scored (inherited source ledger)" in report
+    assert "## M7 final output" in report
+    assert "made 0 additional API calls" in report
 
 
 def test_rollout_conflict_and_condition_are_distinguished():

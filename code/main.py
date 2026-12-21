@@ -1,5 +1,6 @@
 import argparse
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
@@ -10,7 +11,7 @@ from agent.db import Database, read_requests
 from agent.evidence import EvidenceStore
 from agent.orchestrator import build_plan
 from agent.serialize import output_row, write_csv
-from agent.trace import write_case_trace
+from agent.trace import write_case_trace, write_trace_manifest
 
 
 def safe_id(text: str) -> str:
@@ -20,6 +21,10 @@ def safe_id(text: str) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "review":
+        from agent.review import cli
+        return cli(argv[1:])
     parser = argparse.ArgumentParser(description="Build campaign allocation plans.")
     parser.add_argument("--input", type=Path, default=config.DEFAULT_INPUT)
     parser.add_argument("--output", type=Path, default=config.DEFAULT_OUTPUT)
@@ -29,6 +34,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="Use the deterministic M3 baseline")
     parser.add_argument("--mode", choices=("baseline", "agent"), help="Use baseline or agent mode (default agent)")
     parser.add_argument("--model", choices=(config.RESPONSES_MODEL, config.ESCALATION_MODEL), default=config.RESPONSES_MODEL)
+    parser.add_argument("--local-requirements", action="store_true",
+                        help="Use a local Ollama model only to flag requirement evidence for human review")
+    parser.add_argument("--ollama-model", default="qwen2.5:0.5b",
+                        help="Installed local Ollama model for --local-requirements")
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--budget-usd", type=float, default=5)
     parser.add_argument("--no-vision", action="store_true")
@@ -44,7 +53,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("Concurrency must be positive and the live M6 budget must be in (0, 5].")
     if args.no_llm and args.mode == "agent":
         parser.error("--no-llm cannot be used with --mode agent")
-    mode = args.mode or ("baseline" if args.no_llm else "agent")
+    mode = args.mode or ("baseline" if args.no_llm or args.local_requirements else "agent")
+    if args.local_requirements and mode == "agent":
+        parser.error("--local-requirements runs with baseline mode; it does not replace the live Responses agent.")
     if args.output.resolve().is_relative_to(config.DATASET.resolve()):
         parser.error("Output must be outside the supplied dataset")
     if args.output.resolve() == args.input.resolve():
@@ -63,6 +74,8 @@ def main(argv: list[str] | None = None) -> int:
         if unknown := selected - ids:
             parser.error(f"Unknown case IDs: {', '.join(sorted(unknown))}")
         requests = [request for request in requests if request.case_id in selected]
+    if args.local_requirements and len(requests) > 25:
+        parser.error("--local-requirements is bounded to 25 cases per invocation; select cases with --cases.")
 
     database = Database(config.DATASET)
     if args.constraint_coverage:
@@ -97,6 +110,11 @@ def main(argv: list[str] | None = None) -> int:
                          model=args.model, concurrency=args.concurrency, budget=args.budget_usd,
                          inspect_media=not args.no_vision)
     rows = []
+    requirement_extractor = None
+    if args.local_requirements:
+        from agent.llm.ollama import Ollama
+        requirement_extractor = Ollama(args.ollama_model)
+        requirement_extractor.require_model()
     failed = []
     initial_failures = 0
     independent_passes = 0
@@ -104,7 +122,10 @@ def main(argv: list[str] | None = None) -> int:
     ties = 0
     for request in requests:
         safe_id(request.case_id)
-        plan, trace = build_plan(request, store)
+        plan, trace = build_plan(
+            request, store, artwork=[] if requirement_extractor is not None else None,
+            requirement_extractor=requirement_extractor,
+        )
         a1_cases += "A1" in trace["assumptions"]
         ties += trace["a2_same_date_tie_count"]
         initial_failures += not trace["initial_verifier"].ok
@@ -112,12 +133,15 @@ def main(argv: list[str] | None = None) -> int:
         if not trace["verifier"].ok or not trace["independent_verifier"].ok:
             failed.append(request.case_id)
         else:
-            rows.append(output_row(request, plan))
+            row = output_row(request, plan)
+            rows.append(row)
+            trace["final_row"] = list(row)
             trace["tool_calls"].append("output_row")
         write_case_trace(config.TRACE_DIR / args.run_id, request.case_id, trace)
     if failed:
         parser.exit(1, f"Verification failed after fallback for {', '.join(failed)}. See case traces.\n")
     write_csv(args.output, rows)
+    write_trace_manifest(config.TRACE_DIR / args.run_id, [request.case_id for request in requests], args.output)
     print(f"Wrote {len(rows)} cases to {args.output} in {perf_counter() - started:.3f}s")
     print(f"Initial verifier passes: {len(rows) - initial_failures}/{len(rows)}. "
           f"Independent verifier passes: {independent_passes}/{len(rows)}. "

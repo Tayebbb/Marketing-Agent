@@ -1,3 +1,4 @@
+import hashlib
 import json
 from dataclasses import asdict, is_dataclass
 from datetime import date
@@ -10,6 +11,14 @@ def write_case_trace(directory: Path, case_id: str, trace: dict) -> None:
     with (directory / f"{case_id}.json").open("w", encoding="utf-8", newline="\n") as stream:
         json.dump(trace, stream, default=encode_trace_value, ensure_ascii=False, indent=2)
         stream.write("\n")
+
+
+def write_trace_manifest(directory: Path, case_ids: list[str], output: Path) -> None:
+    digest = hashlib.sha256(output.read_bytes()).hexdigest()
+    manifest = {"cases": case_ids, "csv_sha256": digest}
+    (directory / "manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n",
+    )
 
 
 def encode_trace_value(value):

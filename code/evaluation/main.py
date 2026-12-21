@@ -147,8 +147,12 @@ def main(argv=None):
     seed = next(req for req in requests if verdicts[req.case_id].level() != "FAIL"
                 and parse_row(after[req.case_id])["allocations_json"]
                 and any(item["effective"].get("limit_id") for item in traces[req.case_id]["evidence"]["limits"])
-                and any(name == "get_metrics" and any(source.startswith("outcome-report_") for source in result["source_ids"])
-                        for name, _, result in tool_payloads(traces[req.case_id])))
+                and (
+                    any(name == "get_metrics" and any(source.startswith("outcome-report_") for source in result["source_ids"])
+                        for name, _, result in tool_payloads(traces[req.case_id]))
+                    or any(item["source_id"].startswith("outcome-report_")
+                           for item in parse_row(after[req.case_id])["evidence_refs_json"])
+                ))
     mutations = run_mutations(seed, after[seed.case_id], traces[seed.case_id], before[seed.case_id], index)
     if (args.traces / "m6_run.json").is_file():
         mutations["mutations"].append(blocked_allocation_control(requests, after, traces, before, index, verdicts))
@@ -156,7 +160,7 @@ def main(argv=None):
         raise RuntimeError("A seeded defect escaped its intended evaluator check")
     delta = delta_rows(before, after, traces, verdicts)
     falls = diagnose_fallbacks(traces)
-    samples = sample_audit(args.dataset, args.traces.parent, index)
+    samples = sample_audit(args.dataset, CODE / "traces", index)
     stats = {
         "new_calls": new_calls, "eligible_semantic_gaps": len(eligible),
         "matched_semantic_cases": sum(bool(item[0]) for item in cached.values()),
@@ -171,6 +175,11 @@ def main(argv=None):
         "direct_citations": sum(v.stats.get("direct", 0) for v in verdicts.values()),
         "inherited_citations": sum(v.stats.get("baseline_only", 0) for v in verdicts.values()),
         "media_cases": sum(bool(v.stats.get("media_ads", 0)) for v in verdicts.values()),
+        "evidence_coverage": {
+            key: sum(len(v.stats.get("evidence_coverage", {}).get(key, [])) for v in verdicts.values())
+            for key in ("expected", "retrieved", "confirmed", "pending", "unavailable", "excluded",
+                        "missing_mandatory")
+        },
     }
     summary = {
         "overall": dict(Counter(item.level() for item in verdicts.values())),
@@ -190,7 +199,9 @@ def main(argv=None):
     prior = load_json(prior_path) if changes.is_file() and prior_path.is_file() else None
     m6_baseline = args.traces.parent / "m6-baseline"
     prior_m6 = load_json(m6_baseline / "summary.json") if changes.is_file() and m6_baseline.is_dir() else None
-    usage, costs = usage_report(args.traces, traces, final_stage="M6.1" if prior_m6 else "M6")
+    replay_run = load_json(args.traces / "m6_run.json") if (args.traces / "m6_run.json").is_file() else {}
+    final_stage = replay_run.get("stage") or ("M6.1" if prior_m6 else "M6")
+    usage, costs = usage_report(args.traces, traces, final_stage=final_stage)
     summary["costs"] = costs
     args.reports.mkdir(parents=True, exist_ok=True)
     (args.reports / "evaluation.md").write_text(

@@ -161,9 +161,10 @@ def ledger(path):
 
 def usage_report(trace_dir, traces, final_stage="M6"):
     scored = trace_dir / "usage.jsonl"
-    items, groups, total = ledger(scored)
+    has_ledger = scored.is_file()
+    items, groups, total = ledger(scored) if has_ledger else ([], defaultdict(Counter), Counter())
     rows = [
-        "# Usage and cost", "", "## Scored M4 run", "",
+        "# Usage and cost", "", f"## {'Scored M4 run' if has_ledger else 'Deterministic offline run'}", "",
         "| Provider | Model | Purpose | Calls | Input | Output | Cached input | Cache writes | Reasoning | Cost |",
         "|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
@@ -178,10 +179,14 @@ def usage_report(trace_dir, traces, final_stage="M6"):
         rows.append(f"| {model} | {stat['calls']:,} | {stat['input']:,} | {stat['output']:,} | "
                     f"{stat['input'] + stat['output']:,} | ${stat['cost']:.4f} |")
     source = trace_dir.parent
-    scored_summary = json.loads((trace_dir / "summary.json").read_text(encoding="utf-8"))
+    summary_path = trace_dir / "summary.json"
+    scored_summary = (json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {
+        "escalated": sum(len(trace.get("agent_models", [])) > 1 for trace in traces.values()),
+        "fallback": sum(bool(trace.get("used_baseline")) for trace in traces.values()),
+    })
     m6_path = trace_dir / "m6_run.json"
     m6 = json.loads(m6_path.read_text(encoding="utf-8")) if m6_path.is_file() else None
-    wall = scored.stat()
+    wall = scored.stat() if has_ledger else None
     # Saved model requests have durations but no per-call start timestamps.
     # On Windows the ledger creation-to-last-write interval includes both passes and any pause.
     start = getattr(wall, "st_birthtime", None)
@@ -193,10 +198,10 @@ def usage_report(trace_dir, traces, final_stage="M6"):
                  f"tokens and ${total['cost'] / len(traces):.5f} per scored request.",
                  f"- {scored_summary['escalated']} escalations, {scored_summary['fallback']} fallbacks, "
                  f"{total['retries']} transport retries, {total['failed']} failed calls and {total['hits']} response-cache hits.",
-                 f"- {sum(bool(trace.get('agent_errors')) for trace in traces.values())} final case traces report an agent error or repair. "
-                 f"The scored ledger includes the original 500 cases and the 26 targeted comparison rechecks.",
-                 f"- Median provider request latency {median_ms:,.0f} ms. Scored ledger creation-to-last-write interval {duration}. "
-                 "The ledger interval includes pauses and does not measure active compute time.",
+                 f"- {sum(bool(trace.get('agent_errors')) for trace in traces.values())} final case traces report an agent error or repair.",
+                 (f"- Median provider request latency {median_ms:,.0f} ms. Scored ledger creation-to-last-write interval {duration}. "
+                  "The ledger interval includes pauses and does not measure active compute time."
+                  if has_ledger else "- No provider usage ledger is present; this deterministic run made no remote model calls."),
                  f"- Token-rate estimate ${total['cost']:.9f}. Recorded scored charges ${total['recorded']:.9f}. "
                  f"Absolute difference ${abs(total['cost'] - total['recorded']):.9f}. Cached input is a subset of input. Reasoning is a subset of output.",
                  "", "## Development reconciliation", "",
@@ -209,13 +214,21 @@ def usage_report(trace_dir, traces, final_stage="M6"):
             continue
         run_total = total if path == scored else ledger(path)[2]
         development.update(run_total)
-        rows.append(f"| {path.parent.name} | {run_total['calls']:,} | ${run_total['cost']:.6f} | "
+        run_name = path.parent.name
+        if path == scored and m6 and m6.get("model_calls") == 0 and m6.get("source"):
+            run_name = f"{m6['source']} (inherited source ledger)"
+        rows.append(f"| {run_name} | {run_total['calls']:,} | ${run_total['cost']:.6f} | "
                     f"${run_total['recorded']:.6f} |")
     rows.extend([f"| All M4 development, including scored | {development['calls']:,} | ${development['cost']:.6f} | "
-                 f"${development['recorded']:.6f} |", "",
-                 f"The scored run was {usd(total['cost'])}. Other M4 work was {usd(development['cost'] - total['cost'])}. "
-                 f"The accumulated cost was {usd(development['cost'])}. Earlier smoke and judge rows used the general input rate "
-                 "for some Responses cache writes. Repricing the recorded token categories reconciles the difference without modifying the raw logs."])
+                 f"${development['recorded']:.6f} |", ""])
+    if has_ledger:
+        rows.append(
+            f"The scored run was {usd(total['cost'])}. Other M4 work was {usd(development['cost'] - total['cost'])}. "
+            f"The accumulated cost was {usd(development['cost'])}. Earlier smoke and judge rows used the general input rate "
+            "for some Responses cache writes. Repricing the recorded token categories reconciles the difference without modifying the raw logs."
+        )
+    else:
+        rows.append("This offline report includes no provider charges; local Ollama usage is reported separately.")
     if m6:
         rows.extend(["", f"## {final_stage} final output", "",
                      f"{final_stage} reconstructed the final plan offline from the preserved {m6['source']} traces. "
@@ -254,6 +267,12 @@ def evaluation_report(verdicts, comparison, fallbacks, samples, stats, mutations
                  f"- {samples['matched_allocations']}/{samples['cases']} sample allocations and "
                  f"{samples['matched_metrics']}/{samples['expected_metrics']} published metric values match. "
                  f"Independent decision recompute accepted {samples['verified']} sample rows.",
+                 f"- Raw-source evidence coverage: {stats['evidence_coverage']['retrieved']} retrieved of "
+                 f"{stats['evidence_coverage']['expected']} expected records; "
+                 f"{stats['evidence_coverage']['confirmed']} confirmed, {stats['evidence_coverage']['pending']} pending, "
+                 f"{stats['evidence_coverage']['unavailable']} unavailable, "
+                 f"{stats['evidence_coverage']['excluded']} excluded delivery records, and "
+                 f"{stats['evidence_coverage']['missing_mandatory']} unresolved mandatory requirements.",
                  f"- {stats['matched_semantic_cases']} scored cases had a matched shipped semantic judgment. "
                  f"{stats['semantic_answers']} answers were reused and {stats['new_calls']} new API calls were made.",
                  f"- {stats['retrieved_pairs']}/{stats['metric_pairs']} candidate pairs had a direct metrics lookup. "

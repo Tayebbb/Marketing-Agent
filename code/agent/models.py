@@ -161,3 +161,4 @@ class VerifyResult:
     ok: bool
     errors: list[str]
     warnings: list[str]
+    coverage: dict = field(default_factory=dict)

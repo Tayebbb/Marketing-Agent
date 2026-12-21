@@ -1,4 +1,4 @@
-"""Use an M4 judgment only where its reviewed subject matches the shipped output."""
+﻿"""Use an M4 judgment only where its reviewed subject matches the shipped output."""
 
 import json
 import hashlib
@@ -91,9 +91,10 @@ def gap_review(row, trace):
     return {"subjects": subjects, "tool_results": tool_evidence}
 
 
-def fill_gaps(cases, log_path, cache_dir, *, limit=LIMIT, client_factory=None):
+def fill_gaps(cases, log_path, cache_dir, *, limit=LIMIT, client_factory=None, ledger=None, budget_usd=5.0):
     """Spend at most 60 attempts across invocations of this run ledger."""
     from agent.llm.decisions import Decisions
+    from agent.llm.ledger import Ledger
 
     if not 0 <= limit <= LIMIT:
         raise ValueError("Semantic-gap cap must be between zero and 60")
@@ -124,7 +125,7 @@ def fill_gaps(cases, log_path, cache_dir, *, limit=LIMIT, client_factory=None):
             from openai import OpenAI
             client_factory = lambda: OpenAI(max_retries=0, timeout=45, base_url="https://api.openai.com/v1")
         with client_factory() as client:
-            wrapper = Decisions(client, log_path, cache_dir)
+            wrapper = Decisions(client, log_path, cache_dir, ledger=ledger or Ledger(log_path, stop_usd=budget_usd))
             for identifier, review, key in eligible:
                 with reservations.open("a", encoding="utf-8", newline="\n") as stream:
                     stream.write(json.dumps({"case_id": identifier, "key": key}) + "\n")

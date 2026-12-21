@@ -1,4 +1,4 @@
-"""Case-bound semantic review for a Responses orchestrator or offline evaluator."""
+﻿"""Case-bound semantic review for a Responses orchestrator or offline evaluator."""
 
 import hashlib
 import json
@@ -156,13 +156,14 @@ def choice_outcome(name, answer):
 
 
 class Decisions:
-    def __init__(self, client, usage_path: Path, cache_dir: Path, *, usage_lock=None):
+    def __init__(self, client, usage_path: Path, cache_dir: Path, *, usage_lock=None, ledger=None):
         if not callable(getattr(getattr(client, "decisions", None), "create", None)):
             raise RuntimeError("The installed OpenAI SDK does not expose client.decisions.create.")
         self.client = client
         self.usage_path = usage_path
         self.cache_dir = cache_dir
         self._usage_lock = usage_lock if usage_lock is not None else Lock()
+        self.ledger = ledger
 
     def _ask(self, case_id, review, questions, images=()):
         content = [{"type": "input_json", "data": review}]
@@ -178,6 +179,7 @@ class Decisions:
         digest = hashlib.sha256(json_text({"version": CHECK_VERSION, "params": params}).encode()).hexdigest()
         cache_path = self.cache_dir / f"{digest}.json"
         response, error, cached, answers = None, None, False, []
+        reservation = 0.0
         started = perf_counter()
         try:
             try:
@@ -188,6 +190,12 @@ class Decisions:
             except (OSError, UnicodeError, json.JSONDecodeError):
                 pass
             if not cached:
+                if self.ledger is not None:
+                    input_rate = MODEL_TOKEN_PRICES[DECISIONS_MODEL][0]
+                    bound = len(json_text(params).encode("utf-8"))
+                    amount = bound * max(input_rate, DECISIONS_CACHE_WRITE_PRICE) / 1e6
+                    self.ledger.reserve(amount)
+                    reservation = amount
                 # Disable SDK retries so every attempted request has a corresponding usage row.
                 client = self.client.with_options(max_retries=0) if hasattr(self.client, "with_options") else self.client
                 response = client.decisions.create(**params)
@@ -196,12 +204,15 @@ class Decisions:
         except Exception as exc:
             error = type(exc).__name__
         record = usage_record(response, DECISIONS_MODEL, (perf_counter() - started) * 1000, decision=True)
-        record.update(case_id=case_id, purpose="decision", input_hash=digest, cache_hit=cached,
+        record.update(service="decisions", case_id=case_id, purpose="decision", input_hash=digest, cache_hit=cached,
                       status="error" if error else "cache_hit" if cached else "ok", error=error)
         if cached:
             record["cost_usd"] = 0.0
-        with self._usage_lock:
-            append_usage(self.usage_path, record)
+        if self.ledger is not None and reservation:
+            self.ledger.settle(reservation, record)
+        else:
+            with self._usage_lock:
+                append_usage(self.usage_path, record)
         by_name = {}
         counts = Counter(answer.get("name") for answer in answers)
         for answer in answers:

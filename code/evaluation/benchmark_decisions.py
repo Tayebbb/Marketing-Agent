@@ -1,4 +1,4 @@
-"""Export and run the M4 semantic benchmark from the repository root."""
+﻿"""Export and run the M4 semantic benchmark from the repository root."""
 
 import argparse
 import hashlib
@@ -15,9 +15,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent import config
 from agent.llm.decisions import (
-    CHECK_VERSION, EVIDENCE_INSTRUCTION, RUBRICS, Decisions, append_usage, choice_outcome,
+    CHECK_VERSION, EVIDENCE_INSTRUCTION, RUBRICS, Decisions, choice_outcome,
     json_text, question_for, trigger_enabled, usage_record,
 )
+from agent.llm.client import Responses
+from agent.llm.ledger import Ledger
 from evaluation.decision_fixtures import CASE_IDS, build_corpus
 
 EVAL_DIR = Path(__file__).resolve().parent
@@ -25,7 +27,7 @@ CORPUS_PATH = EVAL_DIR / "decision_seeded_errors.jsonl"
 REPORT_PATH = EVAL_DIR / "decision_benchmark.json"
 
 
-def run_sol(client, example, usage_path):
+def run_sol(client, example, usage_path, responses=None):
     questions = [question_for(name) for name in example["review"]["subjects"]]
     properties = {
         question["name"]: {"type": "string", "enum": [item["value"] for item in question["choices"]]}
@@ -34,8 +36,10 @@ def run_sol(client, example, usage_path):
     response, error, choices = None, None, {}
     start = perf_counter()
     try:
-        response = client.responses.create(
-            model=config.RESPONSES_MODEL, store=False, max_output_tokens=1500,
+        wrapper = responses or Responses(client, usage_path, ledger=Ledger(usage_path, stop_usd=5))
+        response = wrapper.create(
+            example["case_id"], "decision_benchmark_sol",
+            config.RESPONSES_MODEL, max_output_tokens=1500,
             instructions=EVIDENCE_INSTRUCTION,
             input=json_text({"input_json": example["review"], "questions": questions}),
             text={"format": {
@@ -48,9 +52,8 @@ def run_sol(client, example, usage_path):
     except Exception as exc:
         error = type(exc).__name__
     call = usage_record(response, config.RESPONSES_MODEL, (perf_counter() - start) * 1000)
-    call.update(case_id=example["case_id"], purpose="decision_benchmark_sol",
+    call.update(service="responses", case_id=example["case_id"], purpose="decision_benchmark_sol",
                 status="error" if error else "ok", error=error, cache_hit=False)
-    append_usage(usage_path, call)
     answers = {name: {"type": "choice", "choice": choices[name]} if name in choices else {"type": "missing"}
                for name in properties}
     return answers, [call]
@@ -146,7 +149,9 @@ def main(argv=None):
         run_dir = config.TRACE_DIR / f"decision-benchmark-{datetime.now(timezone.utc):%Y%m%dT%H%M%S%fZ}"
         usage_path = run_dir / "usage.jsonl"
         with OpenAI(max_retries=0, timeout=45) as client:
-            decisions = Decisions(client, usage_path, run_dir / "cache")
+            ledger = Ledger(usage_path, stop_usd=5)
+            responses = Responses(client, usage_path, ledger=ledger)
+            decisions = Decisions(client, usage_path, run_dir / "cache", ledger=ledger)
             for example in corpus:
                 metadata = {key: example[key] for key in
                             ("example_id", "case_id", "category", "expected_issue", "expected_route")}
@@ -155,7 +160,7 @@ def main(argv=None):
                 luna.append(record)
                 if example["head_to_head"]:
                     luna_subset.append(record)
-                    answers, calls = run_sol(client, example, usage_path)
+                    answers, calls = run_sol(client, example, usage_path, responses)
                     sol.append({**metadata, "answers": answers, "calls": calls})
                 errors = [call["error"] for result in [luna[-1], *sol[-1:]] for call in result["calls"]]
                 if {"AuthenticationError", "PermissionDeniedError", "NotFoundError"}.intersection(errors):

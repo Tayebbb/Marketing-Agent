@@ -3,9 +3,10 @@
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from . import policy
 from .limits import select_effective_limit
 
 
@@ -29,10 +30,18 @@ class Finding:
     requirement: str
     evidence: tuple[Evidence, ...]
     condition: str = ""
+    decision_state: str = ""
+    review_id: str | None = None
+    reasons: tuple[str, ...] = ()
+
+    @property
+    def state(self):
+        return self.decision_state or policy.legacy_state(self.status, self.mandatory)
 
     @property
     def permits_spend(self):
-        return self.status == "cleared" or (self.status == "unknown" and not self.mandatory and bool(self.condition))
+        """The only spend gate consumed by orchestrator, verify and verify_independent."""
+        return self.state == policy.CLEARED
 
 
 @dataclass(frozen=True)
@@ -249,11 +258,44 @@ def eligible(request, scope, ad, limits, artwork, windows):
     return Finding("unknown", True, rule.phrase, (*authority, *frames[:1], copy))
 
 
-def findings(request, candidates, scopes, ads, limits, segments, artwork):
-    return {(item.scope_id, item.ad_id): eligible(
+def assess(request, scope, ad, limits, artwork, windows, *, model_flags=(), resolutions=None,
+           config=policy.DEFAULT_POLICY):
+    """Rule-library finding plus the central policy decision (fail-closed on unmatched restrictions)."""
+    found = eligible(request, scope, ad, limits, artwork, windows)
+    if resolutions is None:
+        from .review import load_resolutions
+        resolutions = load_resolutions()
+    _, decisions = select_effective_limit(limits, request.as_of)
+    note = next((row for row in decisions if row["decision"] == "selected"), None)
+    signals = list(policy.restriction_signals(note["limit_id"], note["reason"], config)) if note else []
+    signals += [policy.Signal(request.case_id, sentence.sentence, sentence.term)
+                for sentence in policy.restriction_signals(request.case_id, request.question, config)
+                if policy.is_eligibility_restriction(sentence, config)]
+    decision = policy.decide(request.case_id, scope["scope_id"], ad["ad_id"], found, signals, model_flags,
+                             resolutions, config)
+    if decision.state == found.state and not decision.review_id:
+        return replace(found, decision_state=decision.state, reasons=decision.reasons)
+    evidence = tuple(found.evidence)
+    requirement = found.requirement
+    if decision.state != policy.BLOCKED and not found.mandatory:
+        requirement = "Unmatched restriction requires review"
+    evidence = (*evidence, *(Evidence("restriction_signal", item.source_id, item.sentence)
+                             for item in decision.signals))
+    for flag in model_flags:
+        source_id, quote = flag if isinstance(flag, tuple) and len(flag) == 2 else (request.case_id, str(flag))
+        evidence += (Evidence("model_flag", source_id, quote),)
+    return replace(found, status={policy.CLEARED: "cleared", policy.BLOCKED: "blocked"}.get(decision.state, "unknown"),
+                   mandatory=True, requirement=requirement, evidence=evidence, decision_state=decision.state,
+                   review_id=decision.review_id, reasons=decision.reasons)
+
+
+def findings(request, candidates, scopes, ads, limits, segments, artwork, *, model_flags=None, resolutions=None):
+    model_flags = model_flags or {}
+    return {(item.scope_id, item.ad_id): assess(
         request, scopes[item.scope_id], dict(ads[item.ad_id]), limits.get((item.scope_id, item.ad_id), ()), artwork,
         [(row["segment_start_ms"], row["segment_end_ms"]) for delivery in item.delivery_ids
          for row in segments.get(delivery, ()) if row["reported_on"] <= request.as_of.isoformat()],
+        model_flags=model_flags.get((item.scope_id, item.ad_id), ()), resolutions=resolutions,
     ) for item in candidates}
 
 
