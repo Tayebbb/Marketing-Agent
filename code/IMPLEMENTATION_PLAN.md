@@ -381,3 +381,23 @@ may only replace it if they pass the same regression checks.
 
 ## M6.1 (optional, offline, 0 API)
 Fix eligibility.frames_for: do not drop all frames of an .mp4 ad with no video_segment_metrics rows; windows only narrow when present. Replay offline (agent/replay.py), re-verify, expect <=3 cases (171, 407, 581) to change and explain every diff in allocation_changes.md. Add a 'funds a blocked ad' mutation control to the evaluator. README: state the lexicon is dataset-specific. Acceptance: all tests pass, 500/500 independent verifier, conformance PASS, 0 API calls, no other allocation changes. Then rebuild all three zips (chat_transcript.zip must contain final log.txt).
+
+## M7 completion update (2026-12-21)
+
+M7 was completed on branch `m7-decision-authority`. The deterministic 500-case
+replay from saved M4 traces passed both verifiers for every case and rebuilt
+byte-for-byte. The regression suite passed 191 tests. The evaluator reports
+220 PASS / 280 WARN / 0 FAIL, with 26 unresolved mandatory requirements
+withheld from spend. The local Ollama ablation did not improve held-out
+accuracy or automated coverage over deterministic policy, so it remains
+opt-in. No fresh 500-case API inference or clean-environment installation run
+was performed. Historical cost reconciliation is documented in
+`evaluation/usage_report.md`; the actual submitted root `output.csv` and
+participant dataset were intentionally preserved.
+
+The M7 source commit is
+`2efa0dad18f34f29728a199e3541d170160ad263`. The generated M7 run traces are
+local, ignored artifacts rather than versioned files. Remaining limitations
+include domain-specific eligibility rules, a small held-out benchmark, and
+hundreds of evaluator warnings; a passing verifier is not proof those
+limitations are resolved.

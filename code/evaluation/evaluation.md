@@ -14,7 +14,7 @@
 |---|---:|---:|---:|
 | M5 audit of M4 output | 139 | 342 | 19 |
 | M6 at b6fefc8 | 222 | 278 | 0 |
-| M6.1 final | 220 | 280 | 0 |
+| M7 final | 220 | 280 | 0 |
 
 See [allocation_changes.md](allocation_changes.md) for changed amounts, eligibility findings, and verifier results.
 

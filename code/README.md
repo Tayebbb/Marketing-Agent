@@ -1,21 +1,23 @@
 # Campaign allocation solution
 
-The submitted run contains 500 campaign requests. The allocator uses settled
-outcomes, the client's secondary limit, and the applicable pair and scope
-caps. M6 evaluates creative eligibility before committing spend. A pair with
-a blocking condition or unverified mandatory clearance receives zero.
-Eligible alternatives compete under the same objective and constraints.
-Any remaining balance stays unallocated.
+The preserved submission contains 500 campaign requests. The M7 decision
+policy evaluates creative eligibility before allocation: only `CLEARED`
+pairs can receive funds; `BLOCKED` and unresolved `REVIEW_REQUIRED` pairs
+receive zero. Eligible alternatives compete under the client's objective,
+settled outcomes, secondary limit, and applicable pair and scope caps.
+Remaining balances stay unallocated.
 
 ## Reproduce the submitted CSV offline
 
-Use Python 3.12 or later. From the extracted solution archive, run:
+Use Python 3.12 or later. The preserved submission CSV can be rebuilt from
+the packaged M6.1 traces:
 
 ```text
 python main.py --from-traces traces/m6-final --output output.csv
 ```
 
 From the repository root, use `python code/main.py --from-traces code/traces/m6-final --output output.csv`.
+This reproduces the preserved submission, not the later M7 comparison run.
 The replay needs neither an API key nor a dataset. It checks the manifest,
 trace identity, both saved verifier results, and the final CSV hash. It
 preserves the request order, JSON encoding, and LF line endings.
@@ -41,12 +43,22 @@ semantic concerns, and approval gaps can produce warnings. Leave
 
 ## Run selected cases
 
-The repository retains the original M4 traces and checkpoints for a
-deterministic eligibility replay. This does not call a model:
+The M7 offline comparison used the preserved M4 source traces and made no new
+provider calls. To repeat it, retain the M4 traces and the input dataset:
 
 ```text
-python code/main.py --repair-from-traces code/traces/m4-scored --run-id m6-recheck --output code/traces/m6-recheck.csv
+python code/main.py --repair-from-traces code/traces/m4-scored --run-id m7-replay-policyfix --output code/traces/m7-replay-policyfix/output.csv
+python code/main.py --from-traces code/traces/m7-replay-policyfix --output code/traces/m7-replay-policyfix/reconstructed.csv
+python code/evaluation/main.py --dataset dataset --output code/traces/m7-replay-policyfix/output.csv --traces code/traces/m7-replay-policyfix --baseline code/traces/m3-baseline/output.csv --reports code/evaluation
 ```
+
+The M7 replay passed both verifiers for 500/500 cases and reconstructed
+byte-for-byte. The evaluator reports 220 PASS, 280 WARN, and 0 FAIL. Twenty-six
+mandatory evidence findings remain unresolved and therefore do not authorize
+spend. See `DECISION_AUTHORITY.md`, `evaluation/evaluation.md`, and
+`evaluation/allocation_changes.md` for evidence, allocation changes, and
+remaining limitations. Generated M7 traces are local run artifacts and are
+not part of the pushed source commit.
 
 For a new live investigation, install `requirements.txt`, set
 `OPENAI_API_KEY` in the environment, and ensure `ffmpeg` is on PATH for
@@ -62,7 +74,21 @@ and drafts findings, with Astra available for escalation. The final
 allocation comes from the deterministic allocator after eligibility review.
 For legacy M3 reproduction, use `--mode baseline`. Live responses,
 observations and token charges can vary. The submitted result was rebuilt
-from preserved evidence. M6 and M6.1 used zero additional API calls.
+from preserved evidence. M6, M6.1 and the M7 offline replay used zero
+additional paid API calls. The scored M4 run cost $15.311993675; cumulative
+development cost through that run was $32.474409200. M7 did not perform a
+fresh 500-case API inference.
+
+The opt-in local requirement experiment uses Ollama and
+`qwen2.5:0.5b`:
+
+```text
+python main.py --local-requirements --ollama-model qwen2.5:0.5b --cases case_516 --output selected.csv
+```
+
+The 25-example benchmark found lower held-out accuracy and automated coverage
+with local model flags than with deterministic policy. Keep it opt-in and do
+not treat model output as clearance or spend authority.
 
 ## How evidence is used
 

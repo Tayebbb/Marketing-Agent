@@ -37,7 +37,7 @@ The local model was also exercised on a bounded case-level integration path; it 
 - The replay and evaluator still surface hundreds of semantic or evidence WARNs. These are not treated as false positives or resolved by the 0 FAIL count.
 - Served-artwork access is limited to saved inspections and validated local assets; evidence availability is not universal.
 - No new paid API calls were justified by the local-model results. The historical M4 costs above are not M7 costs.
-- The requested push has not happened: the working changes are uncommitted, and no commit was authorized.
+- The M7 source deliverables were pushed on `m7-decision-authority` in commit `2efa0dad18f34f29728a199e3541d170160ad263`. The generated M7 run traces remain local and are not part of that commit.
 
 ## Interview questions
 

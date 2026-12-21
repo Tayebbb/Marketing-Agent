@@ -1,8 +1,8 @@
-# M6 to M6.1 allocation changes
+# M6 to M7 allocation changes
 
 7 cases changed. The independent verifier accepted 7 of them.
 
-| Case | M6 allocation | M6.1 allocation | Unallocated M6 → M6.1 | Eligibility and evidence | Independent verifier |
+| Case | M6 allocation | M7 allocation | Unallocated M6 → M7 | Eligibility and evidence | Independent verifier |
 |---|---|---|---|---|---|
 | case_138 | `ad_21` in `scope_295` $58.00, `ad_23` in `scope_296` $77.00 | `ad_23` in `scope_296` $77.00 | $46.00 → $104.00 | `ad_21` unknown for Unmatched restriction requires review (scope `scope_295`, restriction_signal `ad-limit_22`) | PASS |
 | case_171 | None | `ad_68` in `scope_1151` $145.00 | $145.00 → $0.00 | `ad_67` unknown for weekend retailer availability multipack (request `case_171`, served_artwork `ad_67`, catalog_copy `ad_67`); `ad_68` cleared for weekend retailer availability multipack (request `case_171`, served_artwork `ad_68`, catalog_copy `ad_68`). Catalog wording: Picking up drinks for the weekend? Check whether the featured Red Bull multipack is available from your retailer. CTA Learn more | PASS |
@@ -12,11 +12,11 @@
 | case_638 | `ad_188` in `scope_1453` $150.00 | None | $0.00 → $150.00 | `ad_188` unknown for Unmatched restriction requires review (scope `scope_1453`, restriction_signal `case_638`); `ad_71` unknown for Unmatched restriction requires review (scope `scope_1453`, restriction_signal `case_638`) | PASS |
 | case_639 | `ad_188` in `scope_1455` $150.00 | None | $0.00 → $150.00 | `ad_188` unknown for Unmatched restriction requires review (scope `scope_1455`, restriction_signal `case_639`); `ad_71` unknown for Unmatched restriction requires review (scope `scope_1455`, restriction_signal `case_639`) | PASS |
 
-## M5 to M6.1 allocation changes
+## M5 to M7 allocation changes
 
 37 cases changed. The independent verifier accepted 37 of them.
 
-| Case | M5 allocation | M6.1 allocation | Unallocated M5 → M6.1 | Eligibility and evidence | Independent verifier |
+| Case | M5 allocation | M7 allocation | Unallocated M5 → M7 | Eligibility and evidence | Independent verifier |
 |---|---|---|---|---|---|
 | case_61 | `ad_63` in `scope_1087` $140.00 | `ad_64` in `scope_1087` $140.00 | $0.00 → $0.00 | `ad_63` blocked for football-season first-app-session (request `case_61`, served_artwork `ad_63`); `ad_64` cleared for football-season first-app-session (request `case_61`, served_artwork `ad_64`, catalog_copy `ad_64`) | PASS |
 | case_64 | `ad_131` in `scope_1089` $120.00 | `ad_132` in `scope_1089` $120.00 | $0.00 → $0.00 | `ad_131` unknown for views-without-conversions creative and copy (request `case_64`, served_artwork `ad_131`, catalog_copy `ad_131`); `ad_132` cleared for views-without-conversions creative and copy (request `case_64`, served_artwork `ad_132`, catalog_copy `ad_132`) | PASS |

@@ -242,7 +242,8 @@ def pipe(value):
     return str(value).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
-def evaluation_report(verdicts, comparison, fallbacks, samples, stats, mutations, prior=None, prior_m6=None):
+def evaluation_report(verdicts, comparison, fallbacks, samples, stats, mutations, prior=None, prior_m6=None,
+                      final_stage="M6"):
     counts = Counter(verdict.level() for verdict in verdicts.values())
     rows = ["# Scored evaluation", "",
             f"{len(verdicts)} cases reviewed offline. {counts['PASS']} PASS, {counts['WARN']} WARN and {counts['FAIL']} FAIL. "
@@ -258,7 +259,7 @@ def evaluation_report(verdicts, comparison, fallbacks, samples, stats, mutations
         if prior_m6:
             old = Counter(prior_m6["overall"])
             rows.append(f"| M6 at b6fefc8 | {old['PASS']} | {old['WARN']} | {old['FAIL']} |")
-        rows.extend([f"| {'M6.1' if prior_m6 else 'M6'} final | {counts['PASS']} | {counts['WARN']} | {counts['FAIL']} |", "",
+        rows.extend([f"| {final_stage} final | {counts['PASS']} | {counts['WARN']} | {counts['FAIL']} |", "",
                      "See [allocation_changes.md](allocation_changes.md) for changed amounts, eligibility findings, and verifier results."])
     rows.extend(["", "## M3 versus evaluated output", "", "| Change | Cases |", "|---|---:|"])
     for key, count in comparison.items():

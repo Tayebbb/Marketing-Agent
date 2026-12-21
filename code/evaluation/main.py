@@ -205,7 +205,8 @@ def main(argv=None):
     summary["costs"] = costs
     args.reports.mkdir(parents=True, exist_ok=True)
     (args.reports / "evaluation.md").write_text(
-        evaluation_report(verdicts, summary["delta"], falls, samples, stats, mutations, prior=prior, prior_m6=prior_m6),
+        evaluation_report(verdicts, summary["delta"], falls, samples, stats, mutations,
+                          prior=prior, prior_m6=prior_m6, final_stage=final_stage),
         encoding="utf-8", newline="\n",
     )
     (args.reports / "usage_report.md").write_text(usage, encoding="utf-8", newline="\n")
@@ -217,8 +218,8 @@ def main(argv=None):
                 parser.error("The frozen M6 output must cover the same case IDs")
             final_changes = allocation_diffs(frozen, after, traces)
             summary["allocation_changes_from_m6"] = [item["case_id"] for item in final_changes]
-            detail = allocation_report(final_changes, "M6", "M6.1") + "\n" + allocation_report(
-                load_json(changes), "M5", "M6.1", heading="##")
+            detail = allocation_report(final_changes, "M6", final_stage) + "\n" + allocation_report(
+                load_json(changes), "M5", final_stage, heading="##")
         (args.reports / "allocation_changes.md").write_text(detail, encoding="utf-8", newline="\n")
     audit_dir = args.traces.parent / ("m6-evaluation" if changes.is_file() else "m5-evaluation")
     audit_dir.mkdir(parents=True, exist_ok=True)
