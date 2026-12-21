@@ -1,9 +1,12 @@
 """Recompute the decision from read-only SQLite and compare it with the proposed plan."""
 
+import hashlib
+import json
 import re
 import sqlite3
 from collections import Counter, defaultdict
 from contextlib import closing
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -13,7 +16,8 @@ from pathlib import Path
 
 from .constraints import parse_limit_note, parse_question
 from .config import CURRENT_MILESTONE
-from .eligibility import eligible, verify_artwork_reference
+from .eligibility import Evidence, eligible, verify_artwork_reference
+from .limits import select_effective_limit
 from .models import ConstraintKind as Kind
 from .models import Plan, Request, SecondaryBound, VerifyResult
 from .serialize import comparison_finding, usd
@@ -72,10 +76,39 @@ APPROVED_NOTE = """
     AND lower(l.reason) NOT LIKE 'preliminary %superseded by the signed%'
     AND lower(l.reason) NOT LIKE '%the signed quote supersedes it%'
 """
+INDEPENDENT_REQUIREMENT = re.compile(
+    r"\b(?:must(?:\s+not)?|prohibit\w*|restrict\w*|"
+    r"not approved|not cleared|never (?:previously )?(?:cleared|approved)|"
+    r"not previously (?:cleared|approved)|sign[- ]?off|advis(?:e|ed) against|"
+    r"display\s+only\b|keep\b.{0,80}\bunchanged\b|"
+    r"only.{0,80}(?:approved|cleared)|(?:approval|clearance|sign[- ]?off).{0,60}"
+    r"(?:\brequired\b|\bbegins\b)|\bbegins\b.{0,60}(?:approval|clearance|sign[- ]?off))\b",
+    re.I,
+)
+ELIGIBILITY_CONTEXT = re.compile(
+    r"\b(?:creative|artwork|ad|asset|footage|copy|placement|approval|clearance|sign[- ]?off|"
+    r"legal|headline|visual|frame|image|video|cta)\b",
+    re.I,
+)
+NO_RESTRICTION = re.compile(
+    r"\b(?:no|without)\s+(?:restrictions?|(?:creative\s+)?approval)\b|"
+    r"\bapproval\s+(?:is\s+)?not\s+required\b",
+    re.I,
+)
 
 
 def cents(value: float | str) -> int:
     return int(Decimal(str(value)) * 100)
+
+
+def independent_requirement_sentences(text: str) -> list[str]:
+    result = []
+    for sentence in re.split(r"(?<=[.!?])\s+", " ".join((text or "").split())):
+        if (not re.search(r"\brecommend\w*\b.*\b(?:test|experiment)\b", sentence, re.I)
+                and not NO_RESTRICTION.search(sentence) and ELIGIBILITY_CONTEXT.search(sentence)
+                and INDEPENDENT_REQUIREMENT.search(sentence)):
+            result.append(sentence.strip())
+    return result
 
 
 def open_snapshot(directory: Path) -> sqlite3.Connection:
@@ -123,28 +156,119 @@ def read_snapshot(connection: sqlite3.Connection, request: Request) -> tuple[dic
     return groups, scopes, limits
 
 
+def rebuild_evidence_coverage(connection, request, groups, limits, clearance, plan, observed_source_ids):
+    """Rebuild report slots and exclusions from raw SQLite rather than trusting a case trace."""
+    expected, confirmed, pending, unavailable = [], [], [], []
+
+    def add(kind, source_id, status, *, delivery_id=None, scope_id=None, ad_id=None):
+        record = {"kind": kind, "source_id": source_id, "status": status}
+        if delivery_id:
+            record["delivery_id"] = delivery_id
+        if scope_id:
+            record["scope_id"] = scope_id
+        if ad_id:
+            record["ad_id"] = ad_id
+        expected.append(record)
+        if status == "confirmed" and source_id:
+            confirmed.append(source_id)
+        elif status == "pending" and source_id:
+            pending.append(source_id)
+        elif status == "unavailable":
+            unavailable.append(record)
+
+    for (scope_id, ad_id), deliveries in sorted(groups.items()):
+        limit = limits.get((scope_id, ad_id))
+        if limit:
+            add("ad_limit", limit["limit_id"], "retrieved", scope_id=scope_id, ad_id=ad_id)
+        for row in deliveries:
+            add("delivery", row["delivery_id"], "retrieved", delivery_id=row["delivery_id"],
+                scope_id=scope_id, ad_id=ad_id)
+            outcome_status = ("unavailable" if row["outcome_id"] is None else
+                              "pending" if row["outcomes"] is None else "confirmed")
+            add("primary_outcome", row["outcome_id"], outcome_status,
+                delivery_id=row["delivery_id"], scope_id=scope_id, ad_id=ad_id)
+            secondary_status = (
+                "unavailable" if row["secondary_id"] is None or not row["denominator"] else
+                "pending" if row["numerator"] is None else "confirmed"
+            )
+            add("secondary_metric", row["secondary_id"], secondary_status,
+                delivery_id=row["delivery_id"], scope_id=scope_id, ad_id=ad_id)
+
+    excluded = []
+    for row in connection.execute(
+        """
+        SELECT d.delivery_id, d.scope_id, d.ad_id, d.delivery_date, s.eligible,
+               a.ad_source, a.campaign_id
+        FROM delivery_report.delivery_report d
+        JOIN case_scopes.case_scopes s USING (scope_id)
+        LEFT JOIN ads.ads a USING (ad_id)
+        WHERE s.case_id = ?
+        ORDER BY d.delivery_id
+        """,
+        (request.case_id,),
+    ):
+        if row["delivery_date"] > request.as_of.isoformat():
+            reason = "after_cutoff"
+        elif not row["eligible"]:
+            reason = "ineligible_scope"
+        elif row["ad_source"] != "campaign":
+            reason = "not_campaign_ad"
+        elif row["campaign_id"] != request.campaign_id:
+            reason = "different_campaign"
+        else:
+            continue
+        excluded.append({"delivery_id": row["delivery_id"], "scope_id": row["scope_id"],
+                         "ad_id": row["ad_id"], "reason": reason})
+
+    missing_mandatory = [
+        {"scope_id": scope, "ad_id": ad, "requirement": finding.requirement,
+         "source_ids": sorted({item.source_id for item in finding.evidence})}
+        for (scope, ad), finding in sorted(clearance.items())
+        if finding.mandatory and finding.state == "REVIEW_REQUIRED"
+    ]
+    expected_ids = {item["source_id"] for item in expected if item["source_id"]}
+    retrieved_ids = observed_source_ids if observed_source_ids is not None else {
+        item.get("source_id") for item in plan.evidence_refs if isinstance(item, dict)
+    }
+    return {
+        "expected": expected,
+        "retrieved": sorted(expected_ids & set(retrieved_ids)),
+        "confirmed": sorted(set(confirmed)),
+        "pending": sorted(set(pending)),
+        "unavailable": unavailable,
+        "excluded": excluded,
+        "missing_mandatory": missing_mandatory,
+    }
+
+
 def recompute_metric(
     request: Request, deliveries: list[sqlite3.Row], pair_cap: int,
     margin_cents: int | None, minimum_outcomes: int = 0, secondary_floor: Fraction | None = None,
     bounded: SecondaryBound | None = None,
 ) -> dict:
     spend = sum(cents(row["spend_usd"]) for row in deliveries)
-    outcomes = [row["outcomes"] for row in deliveries if row["outcome_id"] is not None]
-    settled = outcomes and None not in outcomes
-    count = sum(outcomes) if settled else None
-    outcome_status = "confirmed" if settled else "pending" if outcomes else "unavailable"
+    observed_outcomes = [row for row in deliveries if row["outcome_id"] is not None]
+    if any(row["outcomes"] is None for row in observed_outcomes):
+        outcome_status = "pending"
+    elif not observed_outcomes or len(observed_outcomes) < len(deliveries):
+        outcome_status = "unavailable"
+    else:
+        outcome_status = "confirmed"
+    count = sum(row["outcomes"] for row in observed_outcomes) if outcome_status == "confirmed" else None
+    settled = outcome_status == "confirmed"
 
-    secondary = [(row["numerator"], row["denominator"]) for row in deliveries if row["secondary_id"]]
-    if any(numerator is None and denominator for numerator, denominator in secondary):
+    secondary = [row for row in deliveries if row["secondary_id"] is not None]
+    if any(row["numerator"] is None and row["denominator"] for row in secondary):
         sec_status = "pending"
-    elif not secondary or any(not denominator for _, denominator in secondary):
+    elif (not secondary or len(secondary) < len(deliveries)
+          or any(not row["denominator"] for row in secondary)):
         sec_status = "unavailable"
     else:
         sec_status = "confirmed"
     numerator = denominator = rate = meets = None
     if sec_status == "confirmed":
-        numerator = sum(n for n, _ in secondary)
-        denominator = sum(d for _, d in secondary)
+        numerator = sum(row["numerator"] for row in secondary)
+        denominator = sum(row["denominator"] for row in secondary)
         rate = Fraction(100 * numerator, denominator)
         ceiling = Fraction(str(request.secondary_limit_pct))
         meets = rate <= ceiling if request.secondary_operator == "<=" else rate >= ceiling
@@ -196,6 +320,7 @@ def verify_independent(
 ) -> VerifyResult:
     errors = []
     warnings = []
+    coverage = {}
     if observed_source_ids is not None:
         for ref in plan.evidence_refs:
             if isinstance(ref, dict) and isinstance(ref.get("source_id"), str):
@@ -207,6 +332,9 @@ def verify_independent(
     with closing(open_snapshot(directory)) as connection:
         groups, scopes, limits = read_snapshot(connection, request)
         clearance, catalog, windows = independent_clearance(connection, request, groups, artwork) if artwork is not None else ({}, {}, {})
+        coverage = rebuild_evidence_coverage(
+            connection, request, groups, limits, clearance, plan, observed_source_ids,
+        )
         check_citations(connection, request, plan, limits, errors)
         if artwork is not None:
             for allocation in plan.allocations:
@@ -336,7 +464,7 @@ def verify_independent(
         errors.append("Comparison and creative fields must be arrays")
     elif milestone <= 2 and (plan.comparisons or plan.creative_recs):
         errors.append("Comparisons and creative recommendations must be empty through M2")
-    return VerifyResult(not errors, errors, warnings)
+    return VerifyResult(not errors, errors, warnings, coverage)
 
 
 SOURCE_TABLES = {
@@ -354,6 +482,7 @@ SOURCE_TABLES = {
 def independent_clearance(connection, request, groups, artwork):
     results, catalog, windows = {}, {}, defaultdict(list)
     cutoff = request.as_of.isoformat()
+    resolutions = None
     for (scope, ad), deliveries in groups.items():
         catalog[ad] = dict(connection.execute("SELECT * FROM ads WHERE ad_id = ?", (ad,)).fetchone())
         notes = connection.execute(
@@ -365,8 +494,54 @@ def independent_clearance(connection, request, groups, artwork):
             (delivery["delivery_id"], cutoff),
         )]
         windows[ad].extend(pair_windows)
-        results[scope, ad] = eligible(request, {"scope_id": scope, "eligible": True},
-                                      catalog[ad], notes, artwork, pair_windows)
+        base = eligible(request, {"scope_id": scope, "eligible": True}, catalog[ad], notes, artwork, pair_windows)
+        _, choices = select_effective_limit(notes, request.as_of)
+        selected = next((row for row in choices if row["decision"] == "selected"), None)
+        sources = [(request.case_id, request.question)]
+        if selected:
+            sources.append((selected["limit_id"], selected["reason"]))
+        signals = []
+        for source_id, text in sources:
+            signals.extend(Evidence("restriction_signal", source_id, sentence)
+                           for sentence in independent_requirement_sentences(text))
+
+        if base.status == "blocked":
+            result = replace(base, decision_state="BLOCKED", reasons=("Binding requirement failed",))
+        else:
+            state = "CLEARED" if base.status == "cleared" else "REVIEW_REQUIRED"
+            requirement = base.requirement
+            unmatched_signals = signals if state == "CLEARED" and not base.mandatory else []
+            if unmatched_signals:
+                state = "REVIEW_REQUIRED"
+                requirement = "Independent raw-source requirement scan"
+            evidence = (*base.evidence, *unmatched_signals)
+            review_id = None
+            reasons = []
+            if state == "REVIEW_REQUIRED":
+                pending = ([base.requirement] if base.status != "cleared"
+                           else [item.detail for item in unmatched_signals])
+                rid_input = [request.case_id, scope, ad, base.requirement + "|" + "|".join(pending),
+                             "|".join(item.detail for item in base.evidence)]
+                review_id = "rev_" + hashlib.sha256(
+                    json.dumps(rid_input, ensure_ascii=True).encode(),
+                ).hexdigest()[:16]
+                reasons.append("Independent verifier found unresolved requirement evidence")
+                if resolutions is None:
+                    from .review import load_resolutions
+                    resolutions = load_resolutions()
+                resolution = resolutions.get(review_id)
+                if resolution and resolution.get("status") == "approved":
+                    state = "CLEARED"
+                    reasons.append(f"Human clearance by {resolution['reviewer']}")
+                elif resolution and resolution.get("status") == "rejected":
+                    state = "BLOCKED"
+                    reasons.append(f"Human rejection by {resolution['reviewer']}")
+            result = replace(
+                base, status={"CLEARED": "cleared", "BLOCKED": "blocked"}.get(state, "unknown"),
+                mandatory=base.mandatory or bool(unmatched_signals), requirement=requirement, evidence=evidence,
+                decision_state=state, review_id=review_id, reasons=tuple(reasons),
+            )
+        results[scope, ad] = result
     return results, catalog, windows
 
 

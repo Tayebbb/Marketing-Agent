@@ -16,7 +16,7 @@ from .evidence import build_candidates
 from .limits import select_effective_limit
 from .orchestrator import build_plan
 from .serialize import HEADER, output_row, write_csv
-from .trace import write_case_trace
+from .trace import write_case_trace, write_trace_manifest
 from .verify import verify_plan
 from .verify_independent import verify_independent
 
@@ -80,7 +80,7 @@ def reviewed_claims(trace, previous, rebuild_decisions):
     return supported, retired, draft
 
 
-def merge_proposals(request, original, fresh, draft, new_rollout=False):
+def merge_proposals(request, original, fresh, draft_design=None, new_rollout=False):
     previous = next((item for item in original if item.get("status") == "proposed"), None)
     decisions = [item for item in original if item.get("status") == "analyzed"]
     found = {item["comparison_id"] for item in decisions}
@@ -88,9 +88,7 @@ def merge_proposals(request, original, fresh, draft, new_rollout=False):
     proposed = next((item for item in fresh if item.get("status") == "proposed"), None)
     if proposed is None:
         return decisions
-    design = previous
-    if draft and draft.get("proposed_tests"):
-        design = draft["proposed_tests"][0]
+    design = draft_design or previous
     if design and len(design["arms"]) == len(proposed["arms"]):
         proposed = {**proposed, **{field: design[field] for field in ("arms", "varied", "held_fixed")}}
     if new_rollout and re.search(r"single creative edit|eligible edit|rollout.ready", request.question, re.I):
@@ -140,14 +138,18 @@ def physical_branch(request, original, current, previous_trace, gates, store, ar
     new_rollout = funded != prior or to_cents(original["unallocated_budget_usd"]) != current.unallocated_cents
     must_rebuild = new_rollout or any(item["mandatory"] for item in gates.values())
     claims, retired, draft = reviewed_claims(previous_trace, original, must_rebuild)
-    repaired_fallback = bool(previous_trace.get("used_baseline") and request.case_id in {"case_52", "case_100", "case_305"})
+    repaired_fallback = bool(previous_trace.get("used_baseline"))
+    draft_design = None
+    proposal_index = next((index for index, item in enumerate(current.comparisons, 1)
+                           if item.get("status") == "proposed"), None)
+    if (repaired_fallback and proposal_index is not None
+            and cached_choice(previous_trace, f"test_fit.proposal.{proposal_index}") == "fits"):
+        draft_design = next(iter(draft.get("proposed_tests", [])), None)
     comparisons = merge_proposals(request, original["comparisons_json"], current.comparisons,
-                                  draft if repaired_fallback and request.case_id != "case_100" else {}, new_rollout)
+                                  draft_design, new_rollout)
     creative = []
     proposed = draft.get("creative_recommendations", [])
     for item in original["creative_recommendations_json"]:
-        if repaired_fallback and request.case_id == "case_100" and item["element"] == "opening copy":
-            continue
         if item["ad_variant_id"] in blocked and item["ad_variant_id"] not in funded:
             continue
         name = next((f"claim_support.creative.{i}" for i, earlier in enumerate(proposed, 1) if earlier == item), None)
@@ -176,19 +178,8 @@ def physical_branch(request, original, current, previous_trace, gates, store, ar
                 state = "fails" if finding["status"] == "blocked" else "has no verified match for"
                 citations = ", ".join(dict.fromkeys(source["source_id"] for source in finding["evidence"]))
                 clauses.append(f"{ad} in {scope} {state} the required {finding['requirement']}. [{citations}]")
-        if request.case_id == "case_52":
-            clauses.append("The pooled dashboard includes an open-QR refill and does not establish unique purchases across "
-                           "lists or isolate the added opening line. A clean comparison needs mutually exclusive assignment "
-                           "and receipt-level deduplication. [ab-test_52]")
-        if request.case_id == "case_100":
-            clauses.append("Keep both approved market allocations. The follow-up changes the first-flavor shot in the "
-                           "commuter opening only. Confirm the incumbent and treatment are distinct and the test is "
-                           "approved before booking either arm. [ad_127, ad_128]")
-        if request.case_id == "case_305":
-            clauses.append("Retain the written anchoring safety headline and the model-check caption on the served package. "
-                           "The demonstration-only tilt image is outside the signed slot. [ad_213, ad-limit_891]")
         if any(item.get("status") == "proposed" and "estimated_cost_usd" not in item for item in comparisons):
-            clauses.append("A case-specific test quote remains unavailable. The pending test does not authorize rollout spend.")
+            clauses.append("A test quote remains unavailable. The pending test does not authorize rollout spend.")
         for gap in draft.get("missing_information", []):
             clean = gap.strip().rstrip(".")
             if clean and clean.casefold() not in " ".join(clauses).casefold():
@@ -205,13 +196,18 @@ def finalize_case(request, store, previous_row, previous_trace):
         catalog_ad = dict(store.ads[ad])
         if "\n" in (catalog_ad.get("media_path") or ""):
             artwork.extend(reviewed_gallery(catalog_ad, store.directory))
-    current, trace = build_plan(request, store, artwork=artwork)
+    saved_model_flags = {
+        (item["scope_id"], item["ad_id"]): [tuple(flag) for flag in item.get("flags", [])]
+        for item in previous_trace.get("m7_model_flags", [])
+    }
+    current, trace = build_plan(request, store, artwork=artwork, model_flags=saved_model_flags)
     gates = {}
     for row in trace["eligibility"]:
         finding = row["finding"]
         gates[row["scope_id"], row["ad_id"]] = {
             "status": finding.status, "mandatory": finding.mandatory, "requirement": finding.requirement,
             "permits_spend": finding.permits_spend, "condition": finding.condition,
+            "state": finding.state, "review_id": finding.review_id, "reasons": list(finding.reasons),
             "evidence": [source.reference() for source in finding.evidence],
         }
     plan, retired, repaired = physical_branch(request, original, current, previous_trace, gates, store, artwork)
@@ -258,8 +254,11 @@ def finalize_case(request, store, previous_row, previous_trace):
         "verified_test_inputs": previous_trace.get("verified_test_inputs", []),
         "disagreements": previous_trace.get("disagreements", []),
         "independent_verifier": independent, "verifier": primary, "comparisons": plan.comparisons,
+        "evidence_coverage": independent.coverage,
         "creative_recommendations": plan.creative_recs, "final_rationale": plan.rationale,
         "final_row": list(output), "m6_retrieved_citation_repairs": additional,
+        "m7_requirements": previous_trace.get("m7_requirements", []),
+        "m7_requirement_rejections": previous_trace.get("m7_requirement_rejections", []),
     })
     return output, trace
 
@@ -284,9 +283,8 @@ def replay_saved(requests, store, source, target, output):
         ambiguities.extend({"case_id": request.case_id, **item} for item in gates if item["mandatory"] and item["status"] == "unknown")
         write_case_trace(target, request.case_id, trace)
     write_csv(output, rows)
+    write_trace_manifest(target, [request.case_id for request in requests], output)
     digest = hashlib.sha256(output.read_bytes()).hexdigest()
-    (target / "manifest.json").write_text(json.dumps({"cases": [request.case_id for request in requests],
-        "csv_sha256": digest}, indent=2) + "\n", encoding="utf-8", newline="\n")
     (target / "allocation_changes.json").write_text(json.dumps(changes, ensure_ascii=False, indent=2) + "\n",
                                                    encoding="utf-8", newline="\n")
     (target / "clearance_review.json").write_text(json.dumps(ambiguities, ensure_ascii=False, indent=2) + "\n",
@@ -298,7 +296,7 @@ def replay_saved(requests, store, source, target, output):
     stamp = ledger.stat() if ledger.is_file() else None
     first = getattr(stamp, "st_birthtime", None)
     (target / "m6_run.json").write_text(json.dumps({
-        "source": source.name, "model_calls": 0, "cost_usd": 0,
+        "stage": "M7", "source": source.name, "model_calls": 0, "cost_usd": 0,
         "paid_ledger_seconds": stamp.st_mtime - first if first and stamp.st_mtime >= first else None,
     }, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(f"{len(rows)} cases, {len(changes)} allocations changed, {dict(tally)} mandatory findings. SHA-256 {digest}")

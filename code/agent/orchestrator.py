@@ -1,7 +1,8 @@
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import date
 from fractions import Fraction
 from math import floor
+import re
 
 from . import config
 from .allocator import allocate, allocate_portfolio, booking_value, projected_outcomes
@@ -19,16 +20,74 @@ from .verify import verify_plan
 from .verify_independent import verify_independent
 
 
+def extract_requirement_flags(request, candidates, store, extractor):
+    """Make one bounded extraction call per case, with source metadata set outside the model."""
+    from .requirements import extract_sources, model_flags as flags_from_requirements
+
+    pairs = {(candidate.scope_id, candidate.ad_id) for candidate in candidates}
+    sources = {
+        request.case_id: {
+            "text": request.question,
+            "authority": "request",
+            "effective_date": request.as_of.isoformat(),
+        }
+    }
+    targets = {request.case_id: set(pairs)}
+    for pair in sorted(pairs):
+        _, decisions = select_effective_limit(store.limits.get(pair, ()), request.as_of)
+        selected = next((row for row in decisions if row["decision"] == "selected"), None)
+        if selected is None:
+            continue
+        authority = "signed_clearance" if re.search(
+            r"\bsigned\b.{0,60}\bclearance\b|\bclearance\b.{0,60}\bsigned\b",
+            selected["reason"], re.I,
+        ) else "ad_limit"
+        sources[selected["limit_id"]] = {
+            "text": selected["reason"],
+            "authority": authority,
+            "effective_date": selected["effective_on"],
+        }
+        targets.setdefault(selected["limit_id"], set()).add(pair)
+
+    if sum(len(item["text"]) for item in sources.values()) > 60_000:
+        raise ValueError(f"{request.case_id}: requirement extraction input exceeds 60000 characters")
+    extracted, rejected = extract_sources(extractor, sources)
+    flags = {pair: [] for pair in pairs}
+    for source_id, quote in flags_from_requirements(extracted):
+        for pair in targets.get(source_id, ()):
+            flags[pair].append((source_id, quote))
+    if rejected:
+        affected = set()
+        for item in rejected:
+            affected.update(targets.get(item.get("source_id"), ()))
+        if not affected:
+            affected = pairs
+        for pair in affected:
+            flags[pair].append((request.case_id, "Requirement extraction did not validate; manual review required."))
+    return flags, [asdict(item) for item in extracted], rejected
+
+
 def build_plan(
     request: Request, store: EvidenceStore, *, null_scope_cap_policy: str | None = None,
-    artwork: list[dict] | None = None,
+    artwork: list[dict] | None = None, requirement_extractor=None, model_flags=None,
 ) -> tuple[Plan, dict]:
     policy = config.NULL_SCOPE_CAP_POLICY if null_scope_cap_policy is None else null_scope_cap_policy
     snapshot = build_candidates(request, store)
+    extracted_requirements, extraction_rejections = [], []
+    if requirement_extractor is not None and model_flags is not None:
+        raise ValueError("Pass either requirement_extractor or precomputed model_flags, not both")
+    if requirement_extractor is not None:
+        model_flags, extracted_requirements, extraction_rejections = extract_requirement_flags(
+            request, snapshot.candidates, store, requirement_extractor,
+        )
+    model_flags = {
+        pair: tuple(tuple(flag) if isinstance(flag, list) else flag for flag in flags)
+        for pair, flags in (model_flags or {}).items()
+    }
     clearance = findings(
         request, snapshot.candidates, {key: {"scope_id": key, "eligible": scope.eligible}
                                        for key, scope in snapshot.scopes.items()},
-        store.ads, store.limits, store.segments, artwork,
+        store.ads, store.limits, store.segments, artwork, model_flags=model_flags,
     ) if artwork is not None else {}
     rooms = {
         key: scope_room(scope, request.budget_cents, policy)
@@ -161,6 +220,7 @@ def build_plan(
         tools.extend(["conservative_fallback", "build_rationale", "verify_plan"])
     independent_verdict = verify_independent(
         request, plan, store.directory, policy=policy, milestone=config.CURRENT_MILESTONE, artwork=artwork,
+        observed_source_ids=set(source_dates),
     )
     tools.append("verify_independent")
 
@@ -203,7 +263,14 @@ def build_plan(
         "verifier": verdict,
         "initial_verifier": original_verdict,
         "independent_verifier": independent_verdict,
+        "evidence_coverage": independent_verdict.coverage,
         "usage": {"model_calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0},
+        "m7_requirements": extracted_requirements,
+        "m7_requirement_rejections": extraction_rejections,
+        "m7_model_flags": [
+            {"scope_id": scope, "ad_id": ad, "flags": [list(flag) for flag in flags]}
+            for (scope, ad), flags in model_flags.items() if flags
+        ],
     }
     if artwork is not None:
         trace["eligibility"] = [{"scope_id": scope, "ad_id": ad, "finding": result}

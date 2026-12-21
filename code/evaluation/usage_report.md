@@ -20,7 +20,7 @@
 
 - 500 scored requests. Mean 17,708.2 tokens and $0.03062 per scored request.
 - 5 escalations, 3 fallbacks, 0 transport retries, 0 failed calls and 0 response-cache hits.
-- 24 final case traces report an agent error or repair. The scored ledger includes the original 500 cases and the 26 targeted comparison rechecks.
+- 24 final case traces report an agent error or repair.
 - Median provider request latency 1,945 ms. Scored ledger creation-to-last-write interval 8.74 minutes. The ledger interval includes pauses and does not measure active compute time.
 - Token-rate estimate $15.311993675. Recorded scored charges $15.311993675. Absolute difference $0.000000000. Cached input is a subset of input. Reasoning is a subset of output.
 
@@ -34,12 +34,12 @@
 | m4-benchmark-astra | 477 | $8.881891 | $8.881891 |
 | m4-benchmark-sol | 713 | $6.898374 | $6.898374 |
 | m4-media-benchmark | 100 | $0.606801 | $0.606801 |
-| m6-final | 2,973 | $15.311994 | $15.311994 |
+| m4-scored (inherited source ledger) | 2,973 | $15.311994 | $15.311994 |
 | All M4 development, including scored | 4,466 | $32.474409 | $32.419534 |
 
 The scored run was $15.31. Other M4 work was $17.16. The accumulated cost was $32.47. Earlier smoke and judge rows used the general input rate for some Responses cache writes. Repricing the recorded token categories reconciles the difference without modifying the raw logs.
 
-## M6.1 final output
+## M7 final output
 
-M6.1 reconstructed the final plan offline from the preserved m4-scored traces. It made 0 additional API calls and spent $0.00. The paid ledger above belongs to the archived investigation and is included once.
-Cumulative development spend through M6.1 was $32.47.
+M7 reconstructed the final plan offline from the preserved m4-scored traces. It made 0 additional API calls and spent $0.00. The paid ledger above belongs to the archived investigation and is included once.
+Cumulative development spend through M7 was $32.47.

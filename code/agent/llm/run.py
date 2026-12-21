@@ -1,4 +1,4 @@
-"""Run and checkpoint Responses cases concurrently."""
+﻿"""Run and checkpoint Responses cases concurrently."""
 
 import hashlib
 import json
@@ -10,7 +10,7 @@ from .. import config
 from ..orchestrator import build_plan
 from ..replay import finalize_case
 from ..serialize import output_row, write_csv
-from ..trace import write_case_trace
+from ..trace import write_case_trace, write_trace_manifest
 from .client import Responses
 from .decisions import Decisions, json_text
 from .loop import run_case
@@ -50,7 +50,7 @@ def run_agent(requests, store, directory, output, *, model, concurrency, budget,
     with OpenAI(max_retries=0, timeout=45) as client:
         responses = Responses(client, directory / "usage.jsonl", stop_usd=budget, warn_usd=min(100, budget * 0.8))
         decisions = Decisions(client, directory / "usage.jsonl", config.TRACE_DIR / "decision-cache",
-                              usage_lock=responses.lock)
+                              ledger=responses.ledger)
         vision = Vision(responses, store.directory, config.TRACE_DIR / "vision-cache") if inspect_media else None
 
         def execute(request):
@@ -85,6 +85,7 @@ def run_agent(requests, store, directory, output, *, model, concurrency, budget,
     if not all(record["verifier_pass"] for record in results):
         raise RuntimeError("One or more agent and fallback rows failed a deterministic verifier")
     write_csv(output, (record["row"] for record in results))
+    write_trace_manifest(directory, [request.case_id for request in requests], output)
     summary = {"cases": len(results), **{key: sum(record[key] for record in results)
                for key in ("fallback", "verifier_pass", "escalated", "disagreements", "verified_test_inputs")}}
     usage_path = directory / "usage.jsonl"

@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import json
 from collections import Counter
 from decimal import Decimal
@@ -36,9 +37,10 @@ def test_custom_cli_input_output_filter_and_trace_path(tmp_path, monkeypatch):
         "--cases", "case_03,case_01", "case_636", "--no-llm", "--run-id", "filtered",
     ]) == 0
     assert [row["case_id"] for row in csv_rows(path)] == ["case_01", "case_03", "case_636"]
-    assert {trace.stem for trace in (trace_root / "filtered").glob("*.json")} == {
+    assert {trace.stem for trace in (trace_root / "filtered").glob("case_*.json")} == {
         "case_01", "case_03", "case_636",
     }
+    assert (trace_root / "filtered" / "manifest.json").is_file()
 
 
 def test_cli_rejects_writing_a_dataset_file(monkeypatch, tmp_path):
@@ -126,7 +128,13 @@ def test_500_case_run_csv_traces_and_properties(tmp_path, monkeypatch, evidence_
     expected = {item.case_id: item for item in read_requests(config.DEFAULT_INPUT)}
     assert len(rows) == len(expected) == 500
     assert [row["case_id"] for row in rows] == list(expected)
-    assert {file.stem for file in (trace_root / "full").glob("*.json")} == expected.keys()
+    assert {file.stem for file in (trace_root / "full").glob("case_*.json")} == expected.keys()
+    manifest = json.loads((trace_root / "full" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["cases"] == list(expected)
+    assert manifest["csv_sha256"] == hashlib.sha256(data).hexdigest()
+    rebuilt = tmp_path / "rebuilt.csv"
+    assert main(["--from-traces", str(trace_root / "full"), "--output", str(rebuilt)]) == 0
+    assert rebuilt.read_bytes() == data
 
     db = Database(config.DATASET)
     raw_dates = {

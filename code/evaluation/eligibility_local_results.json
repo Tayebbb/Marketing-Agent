@@ -1,0 +1,446 @@
+{
+  "model": "qwen2.5:0.5b",
+  "provider": "Ollama local",
+  "cost_usd": 0.0,
+  "api_calls": 16,
+  "errors": [],
+  "splits": {
+    "dev": {
+      "deterministic": {
+        "n": 11,
+        "accuracy": 1.0,
+        "restriction_precision": 1.0,
+        "restriction_recall": 1.0,
+        "restriction_f1": 1.0,
+        "false_clearance_rate": 0.0,
+        "false_block_or_review_rate": 0.0,
+        "review_rate": 0.36363636363636365,
+        "automated_coverage": 0.6363636363636364,
+        "confusion_matrix_expected_by_predicted": {
+          "CLEARED": {
+            "CLEARED": 4,
+            "BLOCKED": 0,
+            "REVIEW_REQUIRED": 0
+          },
+          "BLOCKED": {
+            "CLEARED": 0,
+            "BLOCKED": 3,
+            "REVIEW_REQUIRED": 0
+          },
+          "REVIEW_REQUIRED": {
+            "CLEARED": 0,
+            "BLOCKED": 0,
+            "REVIEW_REQUIRED": 4
+          }
+        }
+      },
+      "deterministic_plus_local_model": {
+        "n": 11,
+        "accuracy": 0.9090909090909091,
+        "restriction_precision": 0.875,
+        "restriction_recall": 1.0,
+        "restriction_f1": 0.9333333333333333,
+        "false_clearance_rate": 0.0,
+        "false_block_or_review_rate": 0.25,
+        "review_rate": 0.45454545454545453,
+        "automated_coverage": 0.5454545454545454,
+        "confusion_matrix_expected_by_predicted": {
+          "CLEARED": {
+            "CLEARED": 3,
+            "BLOCKED": 0,
+            "REVIEW_REQUIRED": 1
+          },
+          "BLOCKED": {
+            "CLEARED": 0,
+            "BLOCKED": 3,
+            "REVIEW_REQUIRED": 0
+          },
+          "REVIEW_REQUIRED": {
+            "CLEARED": 0,
+            "BLOCKED": 0,
+            "REVIEW_REQUIRED": 4
+          }
+        }
+      },
+      "changes": 1,
+      "reviewed_by_model": 5
+    },
+    "heldout": {
+      "deterministic": {
+        "n": 14,
+        "accuracy": 1.0,
+        "restriction_precision": 1.0,
+        "restriction_recall": 1.0,
+        "restriction_f1": 1.0,
+        "false_clearance_rate": 0.0,
+        "false_block_or_review_rate": 0.0,
+        "review_rate": 0.7142857142857143,
+        "automated_coverage": 0.2857142857142857,
+        "confusion_matrix_expected_by_predicted": {
+          "CLEARED": {
+            "CLEARED": 3,
+            "BLOCKED": 0,
+            "REVIEW_REQUIRED": 0
+          },
+          "BLOCKED": {
+            "CLEARED": 0,
+            "BLOCKED": 1,
+            "REVIEW_REQUIRED": 0
+          },
+          "REVIEW_REQUIRED": {
+            "CLEARED": 0,
+            "BLOCKED": 0,
+            "REVIEW_REQUIRED": 10
+          }
+        }
+      },
+      "deterministic_plus_local_model": {
+        "n": 14,
+        "accuracy": 0.7857142857142857,
+        "restriction_precision": 0.7857142857142857,
+        "restriction_recall": 1.0,
+        "restriction_f1": 0.88,
+        "false_clearance_rate": 0.0,
+        "false_block_or_review_rate": 1.0,
+        "review_rate": 0.9285714285714286,
+        "automated_coverage": 0.07142857142857142,
+        "confusion_matrix_expected_by_predicted": {
+          "CLEARED": {
+            "CLEARED": 0,
+            "BLOCKED": 0,
+            "REVIEW_REQUIRED": 3
+          },
+          "BLOCKED": {
+            "CLEARED": 0,
+            "BLOCKED": 1,
+            "REVIEW_REQUIRED": 0
+          },
+          "REVIEW_REQUIRED": {
+            "CLEARED": 0,
+            "BLOCKED": 0,
+            "REVIEW_REQUIRED": 10
+          }
+        }
+      },
+      "changes": 3,
+      "reviewed_by_model": 13
+    }
+  },
+  "predictions": [
+    {
+      "id": "d01",
+      "expected": "CLEARED",
+      "deterministic": "CLEARED",
+      "deterministic_plus_local_model": "CLEARED"
+    },
+    {
+      "id": "d02",
+      "expected": "BLOCKED",
+      "deterministic": "BLOCKED",
+      "deterministic_plus_local_model": "BLOCKED"
+    },
+    {
+      "id": "d03",
+      "expected": "REVIEW_REQUIRED",
+      "deterministic": "REVIEW_REQUIRED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "d04",
+      "expected": "REVIEW_REQUIRED",
+      "deterministic": "REVIEW_REQUIRED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "d05",
+      "expected": "CLEARED",
+      "deterministic": "CLEARED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "d06",
+      "expected": "CLEARED",
+      "deterministic": "CLEARED",
+      "deterministic_plus_local_model": "CLEARED"
+    },
+    {
+      "id": "d07",
+      "expected": "REVIEW_REQUIRED",
+      "deterministic": "REVIEW_REQUIRED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "d08",
+      "expected": "REVIEW_REQUIRED",
+      "deterministic": "REVIEW_REQUIRED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "d09",
+      "expected": "CLEARED",
+      "deterministic": "CLEARED",
+      "deterministic_plus_local_model": "CLEARED"
+    },
+    {
+      "id": "d10",
+      "expected": "BLOCKED",
+      "deterministic": "BLOCKED",
+      "deterministic_plus_local_model": "BLOCKED"
+    },
+    {
+      "id": "d11",
+      "expected": "BLOCKED",
+      "deterministic": "BLOCKED",
+      "deterministic_plus_local_model": "BLOCKED"
+    },
+    {
+      "id": "h01",
+      "expected": "REVIEW_REQUIRED",
+      "deterministic": "REVIEW_REQUIRED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "h02",
+      "expected": "REVIEW_REQUIRED",
+      "deterministic": "REVIEW_REQUIRED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "h03",
+      "expected": "CLEARED",
+      "deterministic": "CLEARED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "h04",
+      "expected": "REVIEW_REQUIRED",
+      "deterministic": "REVIEW_REQUIRED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "h05",
+      "expected": "REVIEW_REQUIRED",
+      "deterministic": "REVIEW_REQUIRED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "h06",
+      "expected": "CLEARED",
+      "deterministic": "CLEARED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "h07",
+      "expected": "REVIEW_REQUIRED",
+      "deterministic": "REVIEW_REQUIRED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "h08",
+      "expected": "REVIEW_REQUIRED",
+      "deterministic": "REVIEW_REQUIRED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "h09",
+      "expected": "CLEARED",
+      "deterministic": "CLEARED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "h10",
+      "expected": "REVIEW_REQUIRED",
+      "deterministic": "REVIEW_REQUIRED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "h11",
+      "expected": "REVIEW_REQUIRED",
+      "deterministic": "REVIEW_REQUIRED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "h12",
+      "expected": "REVIEW_REQUIRED",
+      "deterministic": "REVIEW_REQUIRED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "h13",
+      "expected": "REVIEW_REQUIRED",
+      "deterministic": "REVIEW_REQUIRED",
+      "deterministic_plus_local_model": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "h14",
+      "expected": "BLOCKED",
+      "deterministic": "BLOCKED",
+      "deterministic_plus_local_model": "BLOCKED"
+    }
+  ],
+  "rejected": [
+    {
+      "id": "d07",
+      "reason": "quote_not_verbatim",
+      "quote": "The offer line must be shown for the approval to be approved only."
+    },
+    {
+      "id": "h12",
+      "reason": "quote_not_verbatim",
+      "quote": "The offer is cleared."
+    }
+  ],
+  "usage": [
+    {
+      "model": "qwen2.5:0.5b",
+      "service": "ollama_local",
+      "prompt_tokens": 119,
+      "output_tokens": 99,
+      "latency_ms": 1288.37,
+      "estimated_cost_usd": 0.0,
+      "done": true
+    },
+    {
+      "model": "qwen2.5:0.5b",
+      "service": "ollama_local",
+      "prompt_tokens": 100,
+      "output_tokens": 80,
+      "latency_ms": 912.41,
+      "estimated_cost_usd": 0.0,
+      "done": true
+    },
+    {
+      "model": "qwen2.5:0.5b",
+      "service": "ollama_local",
+      "prompt_tokens": 101,
+      "output_tokens": 92,
+      "latency_ms": 949.48,
+      "estimated_cost_usd": 0.0,
+      "done": true
+    },
+    {
+      "model": "qwen2.5:0.5b",
+      "service": "ollama_local",
+      "prompt_tokens": 103,
+      "output_tokens": 74,
+      "latency_ms": 962.15,
+      "estimated_cost_usd": 0.0,
+      "done": true
+    },
+    {
+      "model": "qwen2.5:0.5b",
+      "service": "ollama_local",
+      "prompt_tokens": 102,
+      "output_tokens": 72,
+      "latency_ms": 958.74,
+      "estimated_cost_usd": 0.0,
+      "done": true
+    },
+    {
+      "model": "qwen2.5:0.5b",
+      "service": "ollama_local",
+      "prompt_tokens": 108,
+      "output_tokens": 97,
+      "latency_ms": 1168.52,
+      "estimated_cost_usd": 0.0,
+      "done": true
+    },
+    {
+      "model": "qwen2.5:0.5b",
+      "service": "ollama_local",
+      "prompt_tokens": 101,
+      "output_tokens": 93,
+      "latency_ms": 1047.0,
+      "estimated_cost_usd": 0.0,
+      "done": true
+    },
+    {
+      "model": "qwen2.5:0.5b",
+      "service": "ollama_local",
+      "prompt_tokens": 99,
+      "output_tokens": 75,
+      "latency_ms": 932.69,
+      "estimated_cost_usd": 0.0,
+      "done": true
+    },
+    {
+      "model": "qwen2.5:0.5b",
+      "service": "ollama_local",
+      "prompt_tokens": 102,
+      "output_tokens": 85,
+      "latency_ms": 1057.35,
+      "estimated_cost_usd": 0.0,
+      "done": true
+    },
+    {
+      "model": "qwen2.5:0.5b",
+      "service": "ollama_local",
+      "prompt_tokens": 101,
+      "output_tokens": 80,
+      "latency_ms": 886.64,
+      "estimated_cost_usd": 0.0,
+      "done": true
+    },
+    {
+      "model": "qwen2.5:0.5b",
+      "service": "ollama_local",
+      "prompt_tokens": 100,
+      "output_tokens": 77,
+      "latency_ms": 878.83,
+      "estimated_cost_usd": 0.0,
+      "done": true
+    },
+    {
+      "model": "qwen2.5:0.5b",
+      "service": "ollama_local",
+      "prompt_tokens": 100,
+      "output_tokens": 77,
+      "latency_ms": 942.94,
+      "estimated_cost_usd": 0.0,
+      "done": true
+    },
+    {
+      "model": "qwen2.5:0.5b",
+      "service": "ollama_local",
+      "prompt_tokens": 107,
+      "output_tokens": 81,
+      "latency_ms": 958.44,
+      "estimated_cost_usd": 0.0,
+      "done": true
+    },
+    {
+      "model": "qwen2.5:0.5b",
+      "service": "ollama_local",
+      "prompt_tokens": 100,
+      "output_tokens": 75,
+      "latency_ms": 924.39,
+      "estimated_cost_usd": 0.0,
+      "done": true
+    },
+    {
+      "model": "qwen2.5:0.5b",
+      "service": "ollama_local",
+      "prompt_tokens": 103,
+      "output_tokens": 81,
+      "latency_ms": 962.04,
+      "estimated_cost_usd": 0.0,
+      "done": true
+    },
+    {
+      "model": "qwen2.5:0.5b",
+      "service": "ollama_local",
+      "prompt_tokens": 96,
+      "output_tokens": 73,
+      "latency_ms": 916.57,
+      "estimated_cost_usd": 0.0,
+      "done": true
+    }
+  ],
+  "usage_summary": {
+    "calls": 16,
+    "prompt_tokens": 1642,
+    "output_tokens": 1311,
+    "latency_ms": 15746.56,
+    "estimated_cost_usd": 0.0
+  }
+}

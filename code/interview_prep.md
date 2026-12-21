@@ -1190,3 +1190,52 @@ development cost stayed at $32.47 ($15.31 for the scored M4 investigation).
 The README identifies the dataset-specific phrase rules and the risk that
 unfamiliar restrictions may go unrecognized. Mandatory clearance gaps still
 withhold spend. Freeze with the remaining evidence and pricing warnings visible.
+
+## M7 decision-authority continuation
+
+The restriction scanner's 500-case cross-check found false gates from generic
+metric language ("required transfers") and conditional follow-up-test notes
+("recommend a test only if..."). The production policy now excludes generic
+`ad`/`placement` context and recommended-test conditions while retaining actual
+creative instructions. The independent raw-source scan separately recognizes
+"display only" and unchanged copy/CTA requirements. Both paths now agree on all
+500 replayed cases, including the signed top-76% crop and wrong-address
+full-image cases; the full $150 remains unallocated in each until review.
+
+The replay's final hash-reporting branch also had an undefined `digest`; the
+replay now computes SHA-256 from the written output. I removed the case-ID
+branches from `replay.py`. Fallback test designs are reused only when the
+cached semantic verdict for the matching proposal index is `fits`.
+
+The latest deterministic M7 replay used the saved M4 traces, not a fresh paid
+model run. All 500 outputs and traces passed both verifiers. Offline
+reconstruction matched byte-for-byte, SHA-256
+`4debf8d6a9c9dc5c4b2bfc0c11c1b270d26b748b6edaf4148f0519cc2c610cb9`.
+The full suite passed 191 tests. The evaluator returned 220 PASS / 280 WARN /
+0 FAIL. Six injected mutations
+were caught; the 37-case sample matched 37 allocations and 540 metric values.
+Evidence coverage had 3,765 expected/retrieved records, 2,190 confirmed, 44
+pending, 467 excluded, and 26 unresolved mandatory requirements.
+
+The held-out eligibility set has only 14 examples. Deterministic accuracy was
+100%, but 71.4% of cases required review, so automated coverage was 28.6%.
+The local `qwen2.5:0.5b` experiment made 16 zero-cost calls and reduced held-out
+accuracy to 78.6% and automated coverage to 7.1%. This model should remain
+opt-in; its flags are not spend authority.
+
+Historical cost reconciliation: $15.311993675 for the scored M4 run and
+$32.474409200 total through development. This offline replay added no API
+cost. A fresh 500-case API inference and clean-environment installation test
+remain unperformed. The deterministic phrase library is still
+domain-specific, and hundreds of WARNs plus unresolved mandatory reviews are
+material limitations, not successes hidden by the 0 FAIL count.
+
+### Questions to rehearse
+
+1. Which exact property gates funding, and how does `orchestrator.build_plan`
+   enforce it before `allocator.allocate`?
+2. Why do 3,765 retrieved records not mean 3,765 confirmed records?
+3. What is the correct financial outcome for `case_638` and `case_639`, and
+   which distinct evidence grounds each review?
+4. What evidence would be required before increasing automated eligibility
+   coverage beyond the current held-out benchmark?

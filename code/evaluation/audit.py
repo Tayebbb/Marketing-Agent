@@ -475,6 +475,7 @@ def evaluate(request, raw_row, trace, raw_baseline, index):
         verified = verify_independent(request, plan, index.directory,
                                       observed_source_ids=retrieved | cite_ids(baseline["evidence_refs_json"]),
                                       artwork=artwork)
+        verdict.stats["evidence_coverage"] = verified.coverage
         for error in verified.errors:
             first = error.casefold()
             if first.startswith("creative clearance prohibits"):

@@ -1,4 +1,4 @@
-"""Precompute basic media observations and compare optional frame predicates."""
+﻿"""Precompute basic media observations and compare optional frame predicates."""
 
 import argparse
 import base64
@@ -40,7 +40,7 @@ def main():
         responses = Responses(client, directory / "usage.jsonl", stop_usd=5, warn_usd=4)
         vision = Vision(responses, config.DATASET, config.TRACE_DIR / "vision-cache")
         decisions = Decisions(client, directory / "usage.jsonl", config.TRACE_DIR / "decision-cache",
-                              usage_lock=responses.lock)
+                              ledger=responses.ledger)
 
         def precompute(path):
             relative = path.relative_to(config.DATASET).as_posix()

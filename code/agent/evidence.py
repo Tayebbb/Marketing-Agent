@@ -101,8 +101,8 @@ def aggregate_pair(
     delivery_ids = [row["delivery_id"] for row in deliveries]
     outcome_picks = [outcomes[key] for key in delivery_ids if key in outcomes]
     secondary_picks = [secondary[key] for key in delivery_ids if key in secondary]
-    outcome_status = aggregate_status(outcome_picks)
-    sec_status = aggregate_status(secondary_picks)
+    outcome_status = aggregate_status(outcome_picks, len(delivery_ids))
+    sec_status = aggregate_status(secondary_picks, len(delivery_ids))
     sec_num, sec_den = None, None
     if sec_status == "confirmed":
         sec_num = sum(pick.value[0] for pick in secondary_picks)
@@ -115,10 +115,10 @@ def aggregate_pair(
     )
 
 
-def aggregate_status(picks: list[ReportPick]) -> str:
+def aggregate_status(picks: list[ReportPick], expected_count: int) -> str:
     if any(pick.status == "pending" for pick in picks):
         return "pending"
-    if not picks or any(pick.status == "unavailable" for pick in picks):
+    if not picks or len(picks) < expected_count or any(pick.status == "unavailable" for pick in picks):
         return "unavailable"
     return "confirmed"
 

@@ -146,7 +146,7 @@ def test_candidate_selection_excludes_peer_wrong_campaign_future_and_ineligible(
     }
 
 
-def test_pair_aggregation_uses_total_counts_and_keeps_missing_distinct_from_zero():
+def test_pair_aggregation_requires_full_report_coverage_and_keeps_missing_distinct_from_zero():
     when = date(2026, 12, 10)
     deliveries = [{"delivery_id": key, "spend_usd": 10} for key in ("d1", "d2")]
     outcome = {"d1": ReportPick("o1", 0, when, None, "confirmed")}
@@ -155,10 +155,11 @@ def test_pair_aggregation_uses_total_counts_and_keeps_missing_distinct_from_zero
         "d2": ReportPick("s2", (6, 20), when, None, "confirmed"),
     }
     candidate = aggregate_pair("S", "A", deliveries, outcome, secondary)
-    assert (candidate.spend_cents, candidate.outcomes, candidate.outcome_status) == (2000, 0, "confirmed")
+    assert (candidate.spend_cents, candidate.outcomes, candidate.outcome_status) == (2000, None, "unavailable")
     assert (candidate.sec_num, candidate.sec_den) == (6, 30)
     assert aggregate_pair("S", "A", deliveries, {}, {}).outcome_status == "unavailable"
     assert aggregate_pair("S", "A", deliveries, {}, {}).sec_status == "unavailable"
+    assert aggregate_pair("S", "A", deliveries, outcome, {"d1": secondary["d1"]}).sec_status == "unavailable"
     outcome["d2"] = ReportPick("o2", None, when, None, "pending")
     pending = aggregate_pair("S", "A", deliveries, outcome, secondary)
     assert pending.outcome_status == "pending"
