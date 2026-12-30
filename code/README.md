@@ -116,3 +116,7 @@ See [evaluation.md](evaluation/evaluation.md) for verdicts,
 [usage_report.md](evaluation/usage_report.md) for paid usage, and
 [allocation_changes.md](evaluation/allocation_changes.md) for the allocation
 comparisons and independent verifier results.
+
+## Browse a run
+
+An optional read-only web view of the saved M7 traces lives in `../frontend`. It uses `server.py` and the packages in `requirements-ui.txt`, and it is not needed to reproduce or evaluate the submission. See [the frontend README](../frontend/README.md).
